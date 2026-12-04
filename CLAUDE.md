@@ -786,6 +786,42 @@ one yet.
   It travels through `SolanaWalletInterface.sendSerializedTransaction`'s
   `options.routeIntentId`.
 
+### Burner-wallet findings (2026-12-04)
+
+Real-wallet runs of every route type on mainnet (a burner wallet driving
+the local widget) found these. The user ruled "just fix them".
+
+- **Swap mode sells only from the connected wallet's chains.** The widget
+  holds one wallet, and its address is the route's `fromAddress`. A Solana
+  wallet selling ETH on Base sent a Solana `fromAddress`, which failed
+  address validation and showed "An unexpected error occurred". The sell
+  picker now lists only chains of the wallet's family
+  (`chainsWalletCanSellFrom`, `src/modes/swap/walletChains.ts`). A sell
+  token already on another family (picked before connecting, or flipped
+  in) turns the CTA into "Connect an EVM wallet" / "Connect a Solana
+  wallet", which opens the wallet sheet, and no quote is fetched.
+- **Tracking waits longer once the backend holds the transaction.** A
+  Polygon to Base deposit finished in about 7.5 min, but the widget showed
+  "Request Timed Out" at 5 min while the backend reported `bridging`.
+  `TRACKING_TIMEOUT_MS` (5 min) still bounds tracking while the backend
+  has no record of the send. Once the backend holds it (the receipt was
+  recorded, or a status read shows `submitted` or `bridging`), tracking
+  runs to `RECORDED_TRACKING_TIMEOUT_MS` (60 min) from the start. 60 min covers slow bridges (Ethereum finality,
+  canonical L2 bridges) with room to spare, and still ends.
+- **Solana send failures say what happened.** The send loop's three
+  failures ("was not sent", "failed on chain", "expired before
+  inclusion") fell through mapError to "Something Went Wrong", and
+  deposit's `mapTransactionError` read "on chain" as a wrong network.
+  `parseSolanaSendFailure` (`src/wallets/solanaBroadcast.ts`) is the one
+  reader of those messages; mapError maps them before its substring rules
+  (a base58 signature can spell "rpc"), and both pre-mappers pass them
+  through whole. A preflight refusal for `insufficient lamports` reads
+  "Not Enough SOL".
+- **The token in config examples is an address.** `toToken: "USDC"` as a
+  symbol got "No Route Found" on 2026-12-04; the address routed. The
+  examples below also pass `apiKey` inside `config`, the only place
+  `TrustwareProvider` reads it.
+
 ### Other Subsystems
 
 - `src/modes/swap/` — swap mode, selected with top-level `mode: "swap"` (the older `features.swapMode: true` is deprecated but still honored as equivalent): `SwapMode.tsx`, `currency.ts`, hooks (`useSwapRoute`, `useSwapExecution`, `useForex`), components.
@@ -962,11 +998,11 @@ import { TrustwareProvider } from "@trustware/sdk";
 function App() {
   return (
     <TrustwareProvider
-      apiKey="your-api-key"
       config={{
+        apiKey: "your-api-key",
         routes: {
           toChain: 8453, // Base chain ID
-          toToken: "USDC",
+          toToken: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", // USDC on Base
           toAddress: "0x...", // Destination wallet
         },
       }}
@@ -1008,11 +1044,11 @@ function Providers({ children }) {
       <QueryClientProvider client={queryClient}>
         <RainbowKitProvider>
           <TrustwareProvider
-            apiKey={process.env.NEXT_PUBLIC_TRUSTWARE_API_KEY}
             config={{
+              apiKey: process.env.NEXT_PUBLIC_TRUSTWARE_API_KEY!,
               routes: {
                 toChain: 8453,
-                toToken: "USDC",
+                toToken: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", // USDC on Base
                 toAddress: "0x...",
               },
             }}
