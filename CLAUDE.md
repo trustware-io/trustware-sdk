@@ -804,9 +804,21 @@ the local widget) found these. The user ruled "just fix them".
   unexpected error occurred". The API refuses the same request with a 400
   `invalid_address` and one `rejected` outcome per provider, so the
   pre-check is gone and that verdict is the one shown.
-  `validateRouteAddresses` stays exported for hosts. One rule stays in
-  `buildRoute`, because the API has no equivalent: a BTC deposit route
-  needs a valid `refundAddress` (`validateBtcRefundAddress`).
+  `validateRouteAddresses` stays exported for hosts. `buildRoute` checks
+  no address at all.
+- **The SDK validates no Bitcoin addresses** (user ruling 2026-12-04: "we
+  dont validate btc addresses, so remove btc related code").
+  `validateBtcAddress`, the BTC deposit refund-address rule (in
+  `buildRoute` and `validateRouteAddresses`) and the swap receive field's
+  Bitcoin pattern are deleted. A Bitcoin chain gets the verdict of any
+  chain type the SDK has no validator for: `validateAddressForChain`
+  answers "Unsupported or unknown chain type." `refundAddress` is still
+  sent to the API as given. `validateBtcAddress` was exported from the
+  package root and `validateRouteAddresses` took a `refundAddress`, so
+  both removals are breaking changes. The widget already hid Bitcoin
+  chains (`useChains`); the rest of the Bitcoin code (the WalletConnect
+  network, the hidden wallet tab, the chain-type alias) is not address
+  validation and stays.
 - **The error names the address the API refused.** The outcome's message
   is `provider "<name>" rejected fromAddress: ...` or `... rejected
   toAddress: ...` (quicklinks_v1 `engine/capabilities.go`,
