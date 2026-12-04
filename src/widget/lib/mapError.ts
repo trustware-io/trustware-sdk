@@ -10,6 +10,10 @@ import {
   SOLANA_WALLET_REQUIRED,
 } from "src/core/tx";
 import {
+  parseSolanaSendFailure,
+  type SolanaSendFailure,
+} from "src/wallets/solanaBroadcast";
+import {
   TRACKING_NOT_CONFIRMED,
   TRACKING_RECEIPT_REJECTED,
 } from "./trackingFailure";
@@ -221,6 +225,43 @@ const ROUTING_BUSY: MappedError = {
   message: "Routing is busy right now. Please wait a moment and try again.",
 };
 
+const NOT_ENOUGH_SOL: MappedError = {
+  category: "insufficient_funds",
+  title: "Not Enough SOL",
+  message:
+    "Your wallet doesn't have enough SOL to cover this transaction's network fee and rent. Nothing was sent.",
+};
+
+function mapSolanaSendFailure(failure: SolanaSendFailure): MappedError {
+  switch (failure.kind) {
+    case "not_sent":
+      // The proxy's preflight answer: "insufficient lamports" is the System
+      // Program's wording for a fee or rent the wallet can't pay.
+      return /insufficient (lamports|funds)/i.test(failure.reason)
+        ? NOT_ENOUGH_SOL
+        : {
+            category: "transaction_failed",
+            title: "Transaction Not Sent",
+            message:
+              "Solana's simulation rejected this transaction, so nothing was sent. Try again, or try a different amount or token.",
+          };
+    case "failed_on_chain":
+      return {
+        category: "transaction_failed",
+        title: "Transaction Failed",
+        message:
+          "The transaction ran on Solana and failed, so the swap didn't happen. Only the network fee was charged. Try again.",
+      };
+    case "expired_before_inclusion":
+      return {
+        category: "transaction_failed",
+        title: "Transaction Expired",
+        message:
+          "Solana never included the transaction before it expired, so nothing happened and no fee was charged. Try again.",
+      };
+  }
+}
+
 function classifyError(raw: unknown, msg: string): MappedError {
   const lower = msg.toLowerCase();
 
@@ -268,6 +309,12 @@ function classifyError(raw: unknown, msg: string): MappedError {
         "This route's transaction can't be sent from here. Nothing was sent. Try a different token or chain.",
     };
   }
+
+  // ── Solana send ───────────────────────────────────────────────────────────
+  // Ahead of the substring rules: these messages carry a base58 signature,
+  // which can spell "rpc" or "gas" by chance.
+  const solanaFailure = parseSolanaSendFailure(msg);
+  if (solanaFailure) return mapSolanaSendFailure(solanaFailure);
 
   // ── Routing verdict ───────────────────────────────────────────────────────
   // Read the backend's own judgement first. It ran every provider and recorded

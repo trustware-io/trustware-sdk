@@ -19,6 +19,7 @@ import {
   INVALID_ROUTE_TRANSACTION,
   SOLANA_WALLET_REQUIRED,
 } from "../../core/tx";
+import { parseSolanaSendFailure } from "../../wallets/solanaBroadcast";
 
 /**
  * Transaction submission state
@@ -256,10 +257,13 @@ export function mapTransactionError(err: unknown): string {
   // error page's mapError recognizes them by their exact text, so they pass
   // through untouched: the substring rules below would turn "on chain X" into
   // switch-network advice.
+  // So do the Solana send loop's failures, whose "on chain" would otherwise
+  // read as a wrong network.
   if (
     msg === EVM_WALLET_REQUIRED ||
     msg === SOLANA_WALLET_REQUIRED ||
-    msg.startsWith(INVALID_ROUTE_TRANSACTION)
+    msg.startsWith(INVALID_ROUTE_TRANSACTION) ||
+    parseSolanaSendFailure(msg) !== null
   ) {
     return msg;
   }

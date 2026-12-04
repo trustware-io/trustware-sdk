@@ -23,6 +23,7 @@ import {
   waitForApprovalConfirmation,
 } from "src/core/tx";
 import { getEVMAllowance } from "src/core/sdkRpc";
+import { parseSolanaSendFailure } from "src/wallets/solanaBroadcast";
 import { needsErc20Approval } from "src/widget/helpers/chainHelpers";
 import { plannedErc20Approvals } from "src/widget/helpers/plannedApprovals";
 import { isNativeTokenAddress, normalizeChainType } from "src/utils/chains";
@@ -664,7 +665,7 @@ export function useSwapExecution(fromChain: ChainDef | null) {
   return { ...state, execute, reset, checkAllowance, resetSmartAccountFailure };
 }
 
-function mapTxError(err: unknown): string {
+export function mapTxError(err: unknown): string {
   if (!err) return "Transaction failed. Please try again.";
   const rec = err as Record<string, unknown>;
   if (rec?.code === 4001) return "Transaction cancelled in wallet.";
@@ -674,6 +675,9 @@ function mapTxError(err: unknown): string {
       : typeof err === "string"
         ? err
         : String(err);
+  // The error screen's mapError reads the Solana send loop's failures by
+  // their exact text, so they must reach it whole, never truncated.
+  if (parseSolanaSendFailure(msg) !== null) return msg;
   const lower = msg.toLowerCase();
   if (
     lower.includes("user rejected") ||
