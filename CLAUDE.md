@@ -246,6 +246,17 @@ section 3 is the field list). `/api/v1` is frozen and sunsets on 2027-03-31.
   (`statusWire.ts`), `parseCommitResult` (`receipt.ts`), the balance parsers
   (`balances.ts`) and `fetchNativePriceUsd`/`fetchTokenPriceUsd` (`prices.ts`).
   Past them, code reads typed SDK values and never a wire key.
+- **One error for a broken response (ruling 2026-12-04).** `ResponseShapeError`
+  is the only error a response that breaks the contract throws, with
+  `source`, `field` and `received`. It replaces `RouteResponseError`, which
+  1.1.18 to 1.1.20-staging.1 threw for a route's bad `expiresAt` or `Date`
+  header: the two meant the same thing, and a host had to test both. The
+  route expiry parsers (`routeExpiry.ts`) now throw it with `source`
+  naming the endpoint and the intent and `field` `"expiresAt"` or `"Date"`
+  (the header). It is exported from the package root and `./core`, beside
+  `RouteExpiredError`. The class name and those three properties are public;
+  the message text is not. Signed off as a breaking change: a host that
+  checked `instanceof RouteResponseError` checks `ResponseShapeError`.
 - **No v1 fallback, no dual reading.** A missing required field throws; a v1
   spelling is not looked up. A payload field the SDK's type does not name is not
   carried onto the result.
@@ -751,7 +762,7 @@ one yet.
   response's `Date` header (IMF-fixdate, round-trip checked; the backend
   exposes it over CORS) into `serverClockOffsetMs = Date.parse(Date) -
   Date.now()` at arrival. A missing or malformed value of either throws
-  `RouteResponseError`; the device clock is never used in place of
+  `ResponseShapeError`; the device clock is never used in place of
   `Date`. Expiry is judged on the latest the server's clock can read,
   `Date.now() + serverClockOffsetMs + 999 >= expiresAt` (`serverNowMs`,
   the one place the 999 ms lives): `Date` is truncated to the second, so
