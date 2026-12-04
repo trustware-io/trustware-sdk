@@ -70,6 +70,12 @@ import {
   shouldRefreshQuote,
 } from "src/widget/lib/quoteCountdown";
 import { SwapWalletSelector } from "./components";
+import {
+  chainsWalletCanSellFrom,
+  connectWalletLabel,
+  walletNeededToSell,
+  type WalletEcosystem,
+} from "./walletChains";
 
 const ConfettiEffect = lazy(
   () => import("src/widget/components/ConfettiEffect")
@@ -405,8 +411,20 @@ export function SwapMode({
   }, [defaultDestRef, allChains]);
 
   // Single wallet state instance — shared across all stages
-  const { walletAddress, walletStatus, connectWallet } =
+  const { selectedWallet, walletAddress, walletStatus, connectWallet } =
     useWalletSessionState();
+  const walletEcosystem: WalletEcosystem | null =
+    walletStatus === "connected" && selectedWallet
+      ? selectedWallet.ecosystem
+      : null;
+  const sellPopularChains = useMemo(
+    () => chainsWalletCanSellFrom(popularChains, walletEcosystem),
+    [popularChains, walletEcosystem]
+  );
+  const sellOtherChains = useMemo(
+    () => chainsWalletCanSellFrom(otherChains, walletEcosystem),
+    [otherChains, walletEcosystem]
+  );
 
   // Stable setters so useWalletTokenState's load effect deps don't change on every render.
   // The wallet's own pick (its largest balance) must not repeat the buy token.
@@ -732,6 +750,7 @@ export function SwapMode({
   );
   const needsDestAddress =
     !!fromChainType && !!toChainType && fromChainType !== toChainType;
+  const sellNeedsWallet = walletNeededToSell(fromChain, walletEcosystem);
   const isValidDestAddress =
     !needsDestAddress || validateDestAddress(destAddress, toChainType ?? "");
 
@@ -1120,6 +1139,7 @@ export function SwapMode({
     hasAmount &&
     !insufficient &&
     isConnected &&
+    !sellNeedsWallet &&
     (!needsDestAddress || isValidDestAddress);
 
   // Fall back to token mode when the selected sell token has no USD price.
@@ -1368,8 +1388,8 @@ export function SwapMode({
           yourWalletTokens={yourWalletTokens}
           onSelect={handleSelectFromToken}
           onBack={() => setStage("home")}
-          popularChains={popularChains}
-          otherChains={otherChains}
+          popularChains={sellPopularChains}
+          otherChains={sellOtherChains}
           chainsLoading={chainsLoading}
           chainsError={chainsError}
           excludeToken={hiddenFromSellPicker(sides, swapRules)}
@@ -2588,13 +2608,15 @@ export function SwapMode({
         ? `Insufficient ${fromToken?.symbol} balance`
         : !isConnected
           ? "Connect Wallet"
-          : needsDestAddress && !isValidDestAddress
-            ? `Enter ${toChain?.networkName ?? "destination"} address`
-            : route.loading
-              ? "Getting quote..."
-              : feesExceedOutput
-                ? "Fees exceed amount received"
-                : "Review";
+          : sellNeedsWallet
+            ? connectWalletLabel(sellNeedsWallet)
+            : needsDestAddress && !isValidDestAddress
+              ? `Enter ${toChain?.networkName ?? "destination"} address`
+              : route.loading
+                ? "Getting quote..."
+                : feesExceedOutput
+                  ? "Fees exceed amount received"
+                  : "Review";
 
   const ctaDisabled =
     !hasTokens ||
@@ -2603,9 +2625,10 @@ export function SwapMode({
     (isConnected && needsDestAddress && !isValidDestAddress) ||
     route.loading ||
     feesExceedOutput;
-  const ctaAction = !isConnected
-    ? handleConnectAndReview
-    : () => void handleReview();
+  const ctaAction =
+    !isConnected || sellNeedsWallet
+      ? handleConnectAndReview
+      : () => void handleReview();
 
   const showRateRow = hasTokens && exchangeRate !== null;
 
