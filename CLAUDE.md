@@ -791,15 +791,12 @@ one yet.
 Real-wallet runs of every route type on mainnet (a burner wallet driving
 the local widget) found these. The user ruled "just fix them".
 
-- **Swap mode sells only from the connected wallet's chains.** The widget
-  holds one wallet, and its address is the route's `fromAddress`. A Solana
-  wallet selling ETH on Base sent a Solana `fromAddress`, which failed
-  address validation and showed "An unexpected error occurred". The sell
-  picker now lists only chains of the wallet's family
-  (`chainsWalletCanSellFrom`, `src/modes/swap/walletChains.ts`). A sell
-  token already on another family (picked before connecting, or flipped
-  in) turns the CTA into "Connect an EVM wallet" / "Connect a Solana
-  wallet", which opens the wallet sheet, and no quote is fetched.
+- **Swap mode's pickers list every chain, whatever wallet is connected**
+  (user ruling 2026-12-04: "the user can enter an evm receive address in
+  the ui, dont hide chains"). A first fix that limited the sell picker to
+  the connected wallet's chain family was reverted. Case 08 (Phantom
+  connected, ETH on Base to SOL) still showed "An unexpected error
+  occurred" with no route call; that remains open.
 - **Tracking waits longer once the backend holds the transaction.** A
   Polygon to Base deposit finished in about 7.5 min, but the widget showed
   "Request Timed Out" at 5 min while the backend reported `bridging`.
