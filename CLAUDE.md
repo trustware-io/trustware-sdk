@@ -800,7 +800,9 @@ the local widget) found these. The user ruled "just fix them".
   automatically", then the choice "Also use Phantom's EVM account").
   Phantom is two entries in `WALLETS`, `phantom-solana` and `phantom-evm`,
   and the widget still holds one connected wallet. `src/wallets/companion.ts`
-  pairs the two. In swap mode the sell token's chain decides which account
+  pairs the two. MetaMask is paired the same way, `metamask` with
+  `metamask-solana` (user ruling 2026-12-04: "do the same thing for
+  metamask solana mode"). In swap mode the sell token's chain decides which account
   is the connected wallet: with Phantom (Solana) connected, picking a sell
   token on an EVM chain connects Phantom (EVM) in its place
   (`walletManager.switchToCompanion`), so the sender, the balances and the
@@ -808,7 +810,7 @@ the local widget) found these. The user ruled "just fix them".
   connected and the CTA reads "Connect Phantom (EVM)". When the buy chain
   is the other family, the receive-address field is filled with the other
   account's address (`walletManager.companionAddress`); the user can still
-  change it. A wallet with no pair (Solflare, MetaMask) behaves as before:
+  change it. A wallet with no pair (Solflare, Rabby) behaves as before:
   the receive field is empty, and an unsendable sell token gets the API's
   `invalid_address` verdict. Deposit mode does not switch accounts yet.
   Verified on mainnet 2026-12-04: Phantom (Solana) connected, Base ETH
