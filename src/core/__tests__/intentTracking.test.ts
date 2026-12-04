@@ -204,6 +204,17 @@ function virtualClock(): VirtualClock {
   };
 }
 
+/** A clock whose 5 min deadline timer fires `lateByMs` late, as a
+ *  throttled browser timer can. Every other timer is on time. */
+function clockWithLateDeadlineTimer(lateByMs: number): VirtualClock {
+  const clock = virtualClock();
+  return {
+    ...clock,
+    sleep: (ms, signal) =>
+      clock.sleep(ms === TRACKING_TIMEOUT_MS ? ms + lateByMs : ms, signal),
+  };
+}
+
 // ── Harness ─────────────────────────────────────────────────────────────────
 
 const realFetch = globalThis.fetch;
@@ -248,9 +259,9 @@ const RECORDED: ScriptedDelivery = { outcome: { kind: "recorded" }, atMs: 0 };
 async function track(
   status: Reply[],
   delivery: ScriptedDelivery,
-  options: { signal?: AbortSignal } = {}
+  options: { signal?: AbortSignal; clock?: VirtualClock } = {}
 ) {
-  const clock = virtualClock();
+  const clock = options.clock ?? virtualClock();
   const backend = installBackend(clock, { receipt: [accepted], status });
   const updates: string[] = [];
   const outcome: IntentTrackingOutcome = await clock.drive(
@@ -518,6 +529,25 @@ describe("trackIntent: deadline and cancellation", () => {
 
     assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
     assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS);
+  });
+
+  it("measures the recorded deadline from the start when the 5 min timer fires late", async () => {
+    const run = await track([withStatus("bridging")], RECORDED, {
+      clock: clockWithLateDeadlineTimer(5 * 60_000),
+    });
+
+    assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS);
+  });
+
+  it("times out at once when the 5 min timer fires after the recorded deadline", async () => {
+    const lateByMs = RECORDED_TRACKING_TIMEOUT_MS - TRACKING_TIMEOUT_MS + 1;
+    const run = await track([withStatus("bridging")], RECORDED, {
+      clock: clockWithLateDeadlineTimer(lateByMs),
+    });
+
+    assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS + 1);
   });
 
   it("times out on schedule when a request hangs", async () => {

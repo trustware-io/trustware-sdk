@@ -340,15 +340,19 @@ export async function runIntentTracking(
 
   // A named function, not an inline IIFE: TypeScript would narrow `receipt`
   // to its initial value inside an IIFE, though the callbacks above change it.
+  const startedAt = clock.now();
   const deadline = async (): Promise<TrackingRunOutcome | null> => {
     await clock.sleep(TRACKING_TIMEOUT_MS, stop.signal);
     if (stop.signal.aborted) return null;
     if (receipt.kind === "recorded") {
-      await clock.sleep(
-        RECORDED_TRACKING_TIMEOUT_MS - TRACKING_TIMEOUT_MS,
-        stop.signal
-      );
-      if (stop.signal.aborted) return null;
+      // Measured from the start, not from this wake: a browser can fire a
+      // timer late, and the first sleep's lateness must not extend the total.
+      const remainingMs =
+        startedAt + RECORDED_TRACKING_TIMEOUT_MS - clock.now();
+      if (remainingMs > 0) {
+        await clock.sleep(remainingMs, stop.signal);
+        if (stop.signal.aborted) return null;
+      }
     }
     return { kind: "timed_out", recorded: receipt.kind === "recorded" };
   };
