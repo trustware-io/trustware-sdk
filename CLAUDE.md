@@ -795,6 +795,22 @@ the local widget) found these. The user ruled "just fix them".
   (user ruling 2026-12-04: "the user can enter an evm receive address in
   the ui, dont hide chains"). A first fix that limited the sell picker to
   the connected wallet's chain family was reverted.
+- **A wallet app with an account on both chain families uses both** (user
+  ruling 2026-12-04: "it could just use the sol addr of ur wallet
+  automatically", then the choice "Also use Phantom's EVM account").
+  Phantom is two entries in `WALLETS`, `phantom-solana` and `phantom-evm`,
+  and the widget still holds one connected wallet. `src/wallets/companion.ts`
+  pairs the two. In swap mode the sell token's chain decides which account
+  is the connected wallet: with Phantom (Solana) connected, picking a sell
+  token on an EVM chain connects Phantom (EVM) in its place
+  (`walletManager.switchToCompanion`), so the sender, the balances and the
+  signer are all the EVM account. A refused switch leaves the first wallet
+  connected and the CTA reads "Connect Phantom (EVM)". When the buy chain
+  is the other family, the receive-address field is filled with the other
+  account's address (`walletManager.companionAddress`); the user can still
+  change it. A wallet with no pair (Solflare, MetaMask) behaves as before:
+  the receive field is empty, and an unsendable sell token gets the API's
+  `invalid_address` verdict. Deposit mode does not switch accounts yet.
 - **The API judges a route's addresses, not `buildRoute`** (user ruling
   2026-12-04: "the sdk should not check"). Case 08 (Phantom connected,
   ETH on Base to SOL) sent the Solana address as `fromAddress`.
