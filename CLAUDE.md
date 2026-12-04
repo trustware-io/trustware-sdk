@@ -794,9 +794,29 @@ the local widget) found these. The user ruled "just fix them".
 - **Swap mode's pickers list every chain, whatever wallet is connected**
   (user ruling 2026-12-04: "the user can enter an evm receive address in
   the ui, dont hide chains"). A first fix that limited the sell picker to
-  the connected wallet's chain family was reverted. Case 08 (Phantom
-  connected, ETH on Base to SOL) still showed "An unexpected error
-  occurred" with no route call; that remains open.
+  the connected wallet's chain family was reverted.
+- **The API judges a route's addresses, not `buildRoute`** (user ruling
+  2026-12-04: "the sdk should not check"). Case 08 (Phantom connected,
+  ETH on Base to SOL) sent the Solana address as `fromAddress`.
+  `buildRoute` ran `validateRouteAddresses` before any request (added in
+  63f9a8d, 2026-03-20) and threw "From address: EVM addresses must be
+  0x-prefixed 20-byte hex strings.", which mapError showed as "An
+  unexpected error occurred". The API refuses the same request with a 400
+  `invalid_address` and one `rejected` outcome per provider, so the
+  pre-check is gone and that verdict is the one shown.
+  `validateRouteAddresses` stays exported for hosts. One rule stays in
+  `buildRoute`, because the API has no equivalent: a BTC deposit route
+  needs a valid `refundAddress` (`validateBtcRefundAddress`).
+- **The error names the address the API refused.** The outcome's message
+  is `provider "<name>" rejected fromAddress: ...` or `... rejected
+  toAddress: ...` (quicklinks_v1 `engine/capabilities.go`,
+  `validateAddressField`), the only place the field is named.
+  `parseRouteError` reads it into `rejectedField`, as it already reads a
+  minimum out of a provider message. mapError says the connected wallet
+  can't send from that network for `fromAddress`, the recipient is invalid
+  for `toAddress`, and names neither when no message says which. A wallet
+  that can't send from the sell chain is still pickable; that product gap
+  is open.
 - **Tracking waits longer once the backend holds the transaction.** A
   Polygon to Base deposit finished in about 7.5 min, but the widget showed
   "Request Timed Out" at 5 min while the backend reported `bridging`.
