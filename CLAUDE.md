@@ -811,6 +811,17 @@ the local widget) found these. The user ruled "just fix them".
   change it. A wallet with no pair (Solflare, MetaMask) behaves as before:
   the receive field is empty, and an unsendable sell token gets the API's
   `invalid_address` verdict. Deposit mode does not switch accounts yet.
+  Verified on mainnet 2026-12-04: Phantom (Solana) connected, Base ETH
+  sold for SOL from the EVM account (`0xf61d207f…b31c`), SOL delivered to
+  the filled Solana address.
+- **A streamed balance load keeps the selected token until every chain has
+  answered.** Balances arrive chain by chain. `applyWalletTokenState` used
+  to judge the selected token against each partial result, so a token on a
+  chain that had not answered yet was replaced by the largest holding so
+  far, and the next chunk could then restore the token without its chain
+  (Base ETH shown on Polygon with POL's balance). It now replaces a token
+  the wallet doesn't hold only on the `complete` load. The account switch
+  above hits this on every switch, since a token is always selected then.
 - **The API judges a route's addresses, not `buildRoute`** (user ruling
   2026-12-04: "the sdk should not check"). Case 08 (Phantom connected,
   ETH on Base to SOL) sent the Solana address as `fromAddress`.

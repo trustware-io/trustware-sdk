@@ -51,6 +51,7 @@ import { useTrustwareConfig } from "src/hooks";
 import { useTrustware } from "src/provider";
 import { useSwapRoute } from "./hooks/useSwapRoute";
 import { useSwapExecution } from "./hooks/useSwapExecution";
+import { useCompanionWallet } from "./hooks/useCompanionWallet";
 import { findWalletBalanceRow } from "./walletBalance";
 import { useForex } from "./hooks/useForex";
 import { SwapTokenSelect } from "./components/SwapTokenSelect";
@@ -733,6 +734,14 @@ export function SwapMode({
     !!fromChainType && !!toChainType && fromChainType !== toChainType;
   const isValidDestAddress =
     !needsDestAddress || validateDestAddress(destAddress, toChainType ?? "");
+  const companion = useCompanionWallet({
+    walletAddress,
+    fromFamily: fromChainType,
+    toFamily: toChainType,
+  });
+  // The sell chain needs the wallet's other account: no quote is fetched
+  // for the account that can't send.
+  const awaitingCompanionSender = companion.sender.kind !== "not_needed";
 
   const handleReview = useCallback(async () => {
     if (
@@ -1119,6 +1128,7 @@ export function SwapMode({
     hasAmount &&
     !insufficient &&
     isConnected &&
+    !awaitingCompanionSender &&
     (!needsDestAddress || isValidDestAddress);
 
   // Fall back to token mode when the selected sell token has no USD price.
@@ -1153,6 +1163,22 @@ export function SwapMode({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional one-time reset when the destination chain type switches
     setDestAddress("");
   }, [toChainType]);
+
+  // Offer the companion account's address as the receive address. It fills
+  // an empty field and replaces its own earlier fill, never the user's entry.
+  // Declared after the reset above so its update lands after the reset's.
+  const companionReceiveAddress = companion.receiveAddress;
+  const autoFilledDestRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!needsDestAddress) return;
+    const previousFill = autoFilledDestRef.current;
+    autoFilledDestRef.current = companionReceiveAddress;
+    setDestAddress((current) =>
+      current === "" || current === previousFill
+        ? (companionReceiveAddress ?? "")
+        : current
+    );
+  }, [needsDestAddress, companionReceiveAddress, toChainType]);
 
   // Keep a stable ref to route.fetch so effects don't need it in deps
   const fetchRef = useRef(route.fetch);
@@ -2587,24 +2613,34 @@ export function SwapMode({
         ? `Insufficient ${fromToken?.symbol} balance`
         : !isConnected
           ? "Connect Wallet"
-          : needsDestAddress && !isValidDestAddress
-            ? `Enter ${toChain?.networkName ?? "destination"} address`
-            : route.loading
-              ? "Getting quote..."
-              : feesExceedOutput
-                ? "Fees exceed amount received"
-                : "Review";
+          : companion.sender.kind === "switching"
+            ? `Connecting ${companion.sender.walletName}...`
+            : companion.sender.kind === "refused"
+              ? `Connect ${companion.sender.walletName}`
+              : needsDestAddress && !isValidDestAddress
+                ? `Enter ${toChain?.networkName ?? "destination"} address`
+                : route.loading
+                  ? "Getting quote..."
+                  : feesExceedOutput
+                    ? "Fees exceed amount received"
+                    : "Review";
 
   const ctaDisabled =
     !hasTokens ||
     !hasAmount ||
     insufficient ||
-    (isConnected && needsDestAddress && !isValidDestAddress) ||
+    (isConnected && companion.sender.kind === "switching") ||
+    (isConnected &&
+      !awaitingCompanionSender &&
+      needsDestAddress &&
+      !isValidDestAddress) ||
     route.loading ||
     feesExceedOutput;
   const ctaAction = !isConnected
     ? handleConnectAndReview
-    : () => void handleReview();
+    : companion.sender.kind === "refused"
+      ? companion.retrySenderSwitch
+      : () => void handleReview();
 
   const showRateRow = hasTokens && exchangeRate !== null;
 
@@ -3619,7 +3655,22 @@ export function SwapMode({
           </div>
         </div>
 
-        {route.error && !route.loading && (
+        {companion.sender.kind === "refused" && (
+          <p
+            style={{
+              fontSize: fontSize.xs,
+              color: colors.destructive,
+              textAlign: "center",
+              marginTop: spacing[2],
+              padding: `0 ${spacing[3]}`,
+            }}
+          >
+            Selling this token needs {companion.sender.walletName}. Approve the
+            connection in your wallet, then try again.
+          </p>
+        )}
+
+        {route.error && !route.loading && !awaitingCompanionSender && (
           <p
             style={{
               fontSize: fontSize.xs,
