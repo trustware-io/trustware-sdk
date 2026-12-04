@@ -315,14 +315,15 @@ export async function buildRoute(
     txReq.chainId = body.fromChain;
   }
   assertValidRouteApprovals(route?.execution?.approvals);
+  const source = `POST /routes/route for intent "${intentId}"`;
   const expiresAt = parseRouteExpiresAt(
     json?.data?.expiresAt ?? json?.expiresAt,
-    intentId
+    source
   );
   const serverClockOffsetMs = parseServerClockOffsetMs(
     r.headers.get("Date"),
     receivedAtMs,
-    intentId
+    source
   );
   // The backend scores on net_usd but still returns the best of a bad set.
   // Refused here, on the way in, so no consumer ever holds a losing route.
@@ -396,14 +397,15 @@ export async function buildDepositAddress(
   if (!depositAddress) {
     throw new Error("Invalid route: missing deposit address");
   }
+  const source = `POST /routes/deposit-address for intent "${intentId}"`;
   const expiresAt = parseRouteExpiresAt(
     json?.data?.expiresAt ?? json?.expiresAt,
-    intentId
+    source
   );
   const serverClockOffsetMs = parseServerClockOffsetMs(
     r.headers.get("Date"),
     receivedAtMs,
-    intentId
+    source
   );
   assertRouteDeliversValue(route);
 

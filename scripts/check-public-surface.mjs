@@ -82,6 +82,15 @@ expectIncludes(
   "    options?: {\n      onAccepted?: (signature: string) => void;\n      routeIntentId?: string;\n    }\n  ): Promise<string>;"
 );
 
+// Signed off 2026-12-04: one error for a response that breaks the contract,
+// on the root and ./core. It replaced RouteResponseError, which must not
+// come back as a second name for the same failure.
+expectIncludes("src/core/index.ts", 'export { ResponseShapeError } from "./wire";');
+expectIncludes("src/index.ts", "  ResponseShapeError,\n");
+for (const path of ["src/index.ts", "src/core/index.ts"]) {
+  expectExcludes(path, "RouteResponseError");
+}
+
 expectIncludes("src/widget/index.tsx", "TrustwareWidgetV2 as TrustwareWidget");
 expectIncludes("src/core.ts", 'export * from "./core/index";');
 expectIncludes("src/wallet.ts", 'export * from "./wallets/index";');

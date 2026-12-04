@@ -6,8 +6,8 @@ import {
   DATE_HEADER_TRUNCATION_MS,
   parseServerClockOffsetMs,
   RouteExpiredError,
-  RouteResponseError,
 } from "src/core/routeExpiry";
+import { ResponseShapeError } from "src/core/wire";
 import { buildDepositAddress, buildRoute } from "src/core/routes";
 import { sendRouteTransaction } from "src/core/tx";
 import { quoteRefreshIntervalMs } from "src/widget/lib/quoteCountdown";
@@ -27,6 +27,31 @@ import {
 } from "./routeBackendStub";
 
 const INTENT = "intent-expiry";
+const ROUTE_SOURCE = `POST /routes/route for intent "${INTENT}"`;
+const DEPOSIT_SOURCE = `POST /routes/deposit-address for intent "${INTENT}"`;
+
+/** Asserts `error` is the ResponseShapeError a broken route response throws. */
+function assertShapeError(
+  error: unknown,
+  expected: {
+    source: string;
+    field: "expiresAt" | "Date";
+    received: unknown;
+    message: string;
+  }
+): true {
+  assert.ok(error instanceof ResponseShapeError);
+  assert.equal(error.name, "ResponseShapeError");
+  assert.equal(error.source, expected.source);
+  assert.equal(error.field, expected.field);
+  assert.deepEqual(error.received, expected.received);
+  assert.equal(error.message, expected.message);
+  return true;
+}
+
+/** How the message shows what arrived: JSON, or "nothing (missing)". */
+const shown = (raw: unknown) =>
+  raw === undefined ? "nothing (missing)" : JSON.stringify(raw);
 
 describe("parseRouteExpiresAt", () => {
   const accepted: [string, number][] = [
@@ -42,42 +67,65 @@ describe("parseRouteExpiresAt", () => {
   ];
   for (const [raw, ms] of accepted) {
     it(`reads ${raw}`, () => {
-      assert.equal(parseRouteExpiresAt(raw, INTENT).getTime(), ms);
+      assert.equal(parseRouteExpiresAt(raw, ROUTE_SOURCE).getTime(), ms);
     });
   }
 
-  const message = (why: string, raw: unknown) =>
-    `The route for intent "${INTENT}" has ${why} expiresAt (got ` +
-    `${JSON.stringify(raw)}); every route must carry an RFC 3339 expiry.`;
+  it("names the source, the field and what arrived", () => {
+    assert.throws(
+      () => parseRouteExpiresAt("2026-02-30T00:00:00Z", ROUTE_SOURCE),
+      (error: unknown) =>
+        assertShapeError(error, {
+          source: ROUTE_SOURCE,
+          field: "expiresAt",
+          received: "2026-02-30T00:00:00Z",
+          message:
+            'POST /routes/route for intent "intent-expiry": field "expiresAt" ' +
+            'must be an RFC 3339 timestamp, received "2026-02-30T00:00:00Z"',
+        })
+    );
+  });
 
-  const refused: [unknown, string][] = [
-    [undefined, "no"],
-    [null, "no"],
-    [1792836000000, "no"],
-    ["", "a malformed"],
-    ["2026-10-24", "a malformed"],
-    ["2026-10-24T10:00:00", "a malformed"],
-    ["2026-10-24 10:00:00Z", "a malformed"],
-    ["2026-10-24t10:00:00z", "a malformed"],
-    ["2026-10-24T10:00Z", "a malformed"],
-    ["2026-10-24T10:00:00+0530", "a malformed"],
-    [" 2026-10-24T10:00:00Z", "a malformed"],
-    ["2026-02-30T00:00:00Z", "an out-of-range"],
-    ["2025-02-29T00:00:00Z", "an out-of-range"],
-    ["2026-13-01T00:00:00Z", "an out-of-range"],
-    ["2026-00-10T00:00:00Z", "an out-of-range"],
-    ["2026-10-00T00:00:00Z", "an out-of-range"],
-    ["2026-10-24T24:00:00Z", "an out-of-range"],
-    ["2026-10-24T10:60:00Z", "an out-of-range"],
-    ["2026-10-24T10:00:60Z", "an out-of-range"],
-    ["2026-10-24T10:00:00+24:00", "an out-of-range"],
-    ["2026-10-24T10:00:00+05:60", "an out-of-range"],
+  const refused: unknown[] = [
+    // Missing or not a string.
+    undefined,
+    null,
+    1792836000000,
+    // Malformed.
+    "",
+    "2026-10-24",
+    "2026-10-24T10:00:00",
+    "2026-10-24 10:00:00Z",
+    "2026-10-24t10:00:00z",
+    "2026-10-24T10:00Z",
+    "2026-10-24T10:00:00+0530",
+    " 2026-10-24T10:00:00Z",
+    // Out of range.
+    "2026-02-30T00:00:00Z",
+    "2025-02-29T00:00:00Z",
+    "2026-13-01T00:00:00Z",
+    "2026-00-10T00:00:00Z",
+    "2026-10-00T00:00:00Z",
+    "2026-10-24T24:00:00Z",
+    "2026-10-24T10:60:00Z",
+    "2026-10-24T10:00:60Z",
+    "2026-10-24T10:00:00+24:00",
+    "2026-10-24T10:00:00+05:60",
   ];
-  for (const [raw, why] of refused) {
-    it(`refuses ${JSON.stringify(raw)}`, () => {
-      assert.throws(() => parseRouteExpiresAt(raw, INTENT), {
-        message: message(why, raw),
-      });
+  for (const raw of refused) {
+    it(`refuses ${shown(raw)}`, () => {
+      assert.throws(
+        () => parseRouteExpiresAt(raw, ROUTE_SOURCE),
+        (error: unknown) =>
+          assertShapeError(error, {
+            source: ROUTE_SOURCE,
+            field: "expiresAt",
+            received: raw,
+            message:
+              `${ROUTE_SOURCE}: field "expiresAt" must be an RFC 3339 ` +
+              `timestamp, received ${shown(raw)}`,
+          })
+      );
     });
   }
 
@@ -88,7 +136,7 @@ describe("parseRouteExpiresAt", () => {
     for (let i = 0; i < 2000; i++) {
       const ms = Math.floor(random() * maxMs);
       const utc = new Date(ms).toISOString();
-      assert.equal(parseRouteExpiresAt(utc, INTENT).getTime(), ms, utc);
+      assert.equal(parseRouteExpiresAt(utc, ROUTE_SOURCE).getTime(), ms, utc);
 
       const offsetMinutes = Math.floor(random() * (2 * 23 * 60 + 1)) - 23 * 60;
       const local = new Date(ms + offsetMinutes * 60_000);
@@ -100,7 +148,11 @@ describe("parseRouteExpiresAt", () => {
         `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
       // Only instants whose local wall time stays in years 0000-9999.
       if (!/^\d{4}-/.test(shifted)) continue;
-      assert.equal(parseRouteExpiresAt(shifted, INTENT).getTime(), ms, shifted);
+      assert.equal(
+        parseRouteExpiresAt(shifted, ROUTE_SOURCE).getTime(),
+        ms,
+        shifted
+      );
     }
   });
 });
@@ -207,7 +259,7 @@ describe("parseServerClockOffsetMs", () => {
       parseServerClockOffsetMs(
         "Sat, 24 Oct 2026 10:00:00 GMT",
         deviceNow,
-        INTENT
+        ROUTE_SOURCE
       ),
       -300_250
     );
@@ -215,29 +267,24 @@ describe("parseServerClockOffsetMs", () => {
       parseServerClockOffsetMs(
         "Sat, 24 Oct 2026 10:07:00 GMT",
         deviceNow,
-        INTENT
+        ROUTE_SOURCE
       ),
       119_750
     );
   });
 
-  const message = (why: string, raw: unknown) =>
-    `The route response for intent "${INTENT}" has ${why} Date header (got ` +
-    `${JSON.stringify(raw)}); expiry is judged on the server's clock, so ` +
-    `every route response must carry an HTTP date.`;
-
-  it("refuses a response without one", () => {
+  it("refuses a response without one, as a missing Date", () => {
     assert.throws(
-      () => parseServerClockOffsetMs(null, deviceNow, INTENT),
-      (error: unknown) => {
-        assert.ok(error instanceof RouteResponseError);
-        assert.equal(error.name, "RouteResponseError");
-        assert.equal(error.field, "Date");
-        assert.equal(error.received, null);
-        assert.equal(error.intentId, INTENT);
-        assert.equal(error.message, message("no", null));
-        return true;
-      }
+      () => parseServerClockOffsetMs(null, deviceNow, ROUTE_SOURCE),
+      (error: unknown) =>
+        assertShapeError(error, {
+          source: ROUTE_SOURCE,
+          field: "Date",
+          received: undefined,
+          message:
+            'POST /routes/route for intent "intent-expiry": field "Date" ' +
+            "must be an HTTP IMF-fixdate header, received nothing (missing)",
+        })
     );
   });
 
@@ -255,11 +302,16 @@ describe("parseServerClockOffsetMs", () => {
   ]) {
     it(`refuses ${JSON.stringify(garbage)}`, () => {
       assert.throws(
-        () => parseServerClockOffsetMs(garbage, deviceNow, INTENT),
-        {
-          name: "RouteResponseError",
-          message: message("a malformed", garbage),
-        }
+        () => parseServerClockOffsetMs(garbage, deviceNow, ROUTE_SOURCE),
+        (error: unknown) =>
+          assertShapeError(error, {
+            source: ROUTE_SOURCE,
+            field: "Date",
+            received: garbage,
+            message:
+              `${ROUTE_SOURCE}: field "Date" must be an HTTP IMF-fixdate ` +
+              `header, received ${JSON.stringify(garbage)}`,
+          })
       );
     });
   }
@@ -318,11 +370,16 @@ describe("buildRoute and buildDepositAddress carry the expiry", () => {
 
   it("refuses a route without one", async () => {
     globalThis.fetch = serve(routeBody(undefined));
-    await assert.rejects(buildRoute(EVM_REQUEST), {
-      message:
-        `The route for intent "${INTENT}" has no expiresAt (got undefined); ` +
-        `every route must carry an RFC 3339 expiry.`,
-    });
+    await assert.rejects(buildRoute(EVM_REQUEST), (error: unknown) =>
+      assertShapeError(error, {
+        source: ROUTE_SOURCE,
+        field: "expiresAt",
+        received: undefined,
+        message:
+          `${ROUTE_SOURCE}: field "expiresAt" must be an RFC 3339 ` +
+          "timestamp, received nothing (missing)",
+      })
+    );
   });
 
   it("parses the deposit-address route's top-level expiresAt, not the deposit window's", async () => {
@@ -333,11 +390,16 @@ describe("buildRoute and buildDepositAddress carry the expiry", () => {
 
   it("refuses a deposit-address route without one", async () => {
     globalThis.fetch = serve(depositBody(undefined));
-    await assert.rejects(buildDepositAddress(EVM_REQUEST), {
-      message:
-        `The route for intent "${INTENT}" has no expiresAt (got undefined); ` +
-        `every route must carry an RFC 3339 expiry.`,
-    });
+    await assert.rejects(buildDepositAddress(EVM_REQUEST), (error: unknown) =>
+      assertShapeError(error, {
+        source: DEPOSIT_SOURCE,
+        field: "expiresAt",
+        received: undefined,
+        message:
+          `${DEPOSIT_SOURCE}: field "expiresAt" must be an RFC 3339 ` +
+          "timestamp, received nothing (missing)",
+      })
+    );
   });
 });
 
@@ -472,36 +534,34 @@ describe("expiry is judged on the server's clock", () => {
     }
   });
 
-  const dateMessage = (why: string, raw: unknown) =>
-    `The route response for intent "${INTENT}" has ${why} Date header (got ` +
-    `${JSON.stringify(raw)}); expiry is judged on the server's clock, so ` +
-    `every route response must carry an HTTP date.`;
+  const dateError = (source: string, received: unknown) => ({
+    source,
+    field: "Date" as const,
+    received,
+    message:
+      `${source}: field "Date" must be an HTTP IMF-fixdate header, ` +
+      `received ${shown(received)}`,
+  });
 
   it("refuses a route response without a Date header", async () => {
     serveDated(route("2026-10-24T10:01:00Z"), null);
-    await assert.rejects(buildRoute(EVM_REQUEST), (error: unknown) => {
-      assert.ok(error instanceof RouteResponseError);
-      assert.equal(error.field, "Date");
-      assert.equal(error.received, null);
-      assert.equal(error.message, dateMessage("no", null));
-      return true;
-    });
+    await assert.rejects(buildRoute(EVM_REQUEST), (error: unknown) =>
+      assertShapeError(error, dateError(ROUTE_SOURCE, undefined))
+    );
   });
 
   it("refuses a route response whose Date header is garbage", async () => {
     serveDated(route("2026-10-24T10:01:00Z"), "not a date");
-    await assert.rejects(buildRoute(EVM_REQUEST), {
-      name: "RouteResponseError",
-      message: dateMessage("a malformed", "not a date"),
-    });
+    await assert.rejects(buildRoute(EVM_REQUEST), (error: unknown) =>
+      assertShapeError(error, dateError(ROUTE_SOURCE, "not a date"))
+    );
   });
 
   it("refuses a deposit-address response without a Date header", async () => {
     serveDated(deposit("2026-10-24T10:01:00Z"), null);
-    await assert.rejects(buildDepositAddress(EVM_REQUEST), {
-      name: "RouteResponseError",
-      message: dateMessage("no", null),
-    });
+    await assert.rejects(buildDepositAddress(EVM_REQUEST), (error: unknown) =>
+      assertShapeError(error, dateError(DEPOSIT_SOURCE, undefined))
+    );
   });
 });
 

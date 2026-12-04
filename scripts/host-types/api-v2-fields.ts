@@ -3,11 +3,18 @@
 // lines marked as expected errors are snake_case names the types must keep
 // refusing.
 import {
+  ResponseShapeError,
   Trustware,
   type BalanceRow,
   type Transaction,
   type WalletAddressBalanceWrapper,
 } from "@trustware/sdk";
+import { ResponseShapeError as CoreResponseShapeError } from "@trustware/sdk/core";
+// @ts-expect-error replaced by ResponseShapeError
+import { RouteResponseError } from "@trustware/sdk";
+// @ts-expect-error replaced by ResponseShapeError
+import { RouteResponseError as CoreRouteResponseError } from "@trustware/sdk/core";
+export const removed = [RouteResponseError, CoreRouteResponseError];
 
 declare const tx: Transaction;
 declare const wrapper: WalletAddressBalanceWrapper;
@@ -42,3 +49,20 @@ export async function readRenamedFields(intentId: string): Promise<void> {
   const stepKind: "approve" | "main" = stepResult.step.stepKind;
   void stepKind;
 }
+
+// The README's ResponseShapeError example. One class on both entry points.
+declare function reportBug(facts: { source: string; field: string }): void;
+
+export async function reportBrokenResponse(intentId: string): Promise<void> {
+  try {
+    await Trustware.getStatus(intentId);
+  } catch (err) {
+    if (err instanceof ResponseShapeError) {
+      reportBug({ source: err.source, field: err.field });
+      const received: unknown = err.received;
+      void received;
+    }
+  }
+}
+
+export const sameClass: typeof ResponseShapeError = CoreResponseShapeError;

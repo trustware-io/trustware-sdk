@@ -448,9 +448,31 @@ the SDK returns, rename them:
 `Transaction` and its `steps` carry only the fields their types name; the raw
 snake_case keys that used to ride along are gone. `submitReceipt` resolves to
 `{ ok, transactionId, sourceTxHash }` and `submitStepReceipt` to
-`{ ok, step }`. A response that breaks the contract (a missing `status`, a
-balance row without `chainKey`) throws a `ResponseShapeError` that names the
-field instead of returning a partial object.
+`{ ok, step }`.
+
+A response that breaks the contract (a missing `status`, a balance row
+without `chainKey`, a route with no `expiresAt` or `Date` header) throws a
+`ResponseShapeError` instead of returning a partial object. It names what
+was being read (`source`), the field at fault (`field`) and what arrived in
+its place (`received`). Retrying won't help, so report it rather than retry.
+
+```ts
+import { ResponseShapeError } from "@trustware/sdk";
+
+try {
+  await Trustware.getStatus(intentId);
+} catch (err) {
+  if (err instanceof ResponseShapeError) {
+    // e.g. source "GET /route-intent/{id}/status", field "status"
+    reportBug({ source: err.source, field: err.field });
+  }
+}
+```
+
+`ResponseShapeError` replaces `RouteResponseError`, which earlier releases
+threw for a route's missing or malformed `expiresAt` or `Date` header. If you
+check `instanceof RouteResponseError`, check `ResponseShapeError` instead; its
+`field` is still `"expiresAt"` or `"Date"` for those cases.
 
 See [docs.trustware.io](https://docs.trustware.io) for the full headless flow.
 

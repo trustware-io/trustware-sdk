@@ -1,5 +1,7 @@
 /* core/routeExpiry.ts */
 
+import { ResponseShapeError } from "./wire";
+
 /**
  * Every route the backend builds carries `expiresAt`: past it the routing
  * provider may revert, refund, or fill the old calldata at a worse price,
@@ -19,49 +21,23 @@ function daysInMonth(year: number, month: number): number {
 }
 
 /**
- * A route response broke the contract: a field every route must carry is
- * missing or malformed. Nothing about the route can be trusted, so it is
- * refused rather than repaired.
- */
-export class RouteResponseError extends Error {
-  readonly intentId: string;
-  /** The field at fault: the body's `expiresAt`, or the `Date` header. */
-  readonly field: "expiresAt" | "Date";
-  /** What arrived in its place. */
-  readonly received: unknown;
-
-  constructor(
-    intentId: string,
-    field: RouteResponseError["field"],
-    received: unknown,
-    message: string
-  ) {
-    super(message);
-    this.name = "RouteResponseError";
-    this.intentId = intentId;
-    this.field = field;
-    this.received = received;
-  }
-}
-
-/**
  * Parse a route response's `expiresAt`. A missing or malformed value is a
- * contract violation and throws `RouteResponseError`, naming the intent and
- * the value.
+ * contract violation: nothing about the route can be trusted, so it throws
+ * `ResponseShapeError` rather than being repaired. `source` names the
+ * endpoint and the intent, e.g. `POST /routes/route for intent "…"`.
  */
-export function parseRouteExpiresAt(raw: unknown, intentId: string): Date {
-  const fail = (why: string): never => {
-    throw new RouteResponseError(
-      intentId,
+export function parseRouteExpiresAt(raw: unknown, source: string): Date {
+  const fail = (): never => {
+    throw new ResponseShapeError(
+      source,
       "expiresAt",
-      raw,
-      `The route for intent "${intentId}" has ${why} expiresAt ` +
-        `(got ${JSON.stringify(raw)}); every route must carry an RFC 3339 expiry.`
+      "an RFC 3339 timestamp",
+      raw
     );
   };
-  if (typeof raw !== "string") return fail("no");
+  if (typeof raw !== "string") return fail();
   const match = RFC3339.exec(raw);
-  if (!match) return fail("a malformed");
+  if (!match) return fail();
   const [year, month, day, hour, minute, second] = match
     .slice(1, 7)
     .map(Number);
@@ -80,10 +56,10 @@ export function parseRouteExpiresAt(raw: unknown, intentId: string): Date {
     second > 59 ||
     !offsetValid
   ) {
-    return fail("an out-of-range");
+    return fail();
   }
   const ms = Date.parse(raw);
-  if (!Number.isFinite(ms)) return fail("an unparseable");
+  if (!Number.isFinite(ms)) return fail();
   return new Date(ms);
 }
 
@@ -101,13 +77,13 @@ const IMF_FIXDATE =
  * (`serverNowMs`), not here.
  *
  * A missing or malformed `Date` is a contract violation (an origin server
- * must send one) and throws `RouteResponseError`; the device clock is never
- * used in its place.
+ * must send one) and throws `ResponseShapeError` with `field` `"Date"`; the
+ * device clock is never used in its place.
  */
 export function parseServerClockOffsetMs(
   dateHeader: string | null,
   receivedAtMs: number,
-  intentId: string
+  source: string
 ): number {
   const ms = dateHeader === null ? Number.NaN : Date.parse(dateHeader);
   // The round trip rejects what the pattern can't: a wrong weekday, Feb 30.
@@ -117,14 +93,12 @@ export function parseServerClockOffsetMs(
     !Number.isFinite(ms) ||
     new Date(ms).toUTCString() !== dateHeader
   ) {
-    throw new RouteResponseError(
-      intentId,
+    // `undefined` for an absent header, so the message reads "missing".
+    throw new ResponseShapeError(
+      source,
       "Date",
-      dateHeader,
-      `The route response for intent "${intentId}" has ` +
-        `${dateHeader === null ? "no" : "a malformed"} Date header (got ` +
-        `${JSON.stringify(dateHeader)}); expiry is judged on the server's ` +
-        `clock, so every route response must carry an HTTP date.`
+      "an HTTP IMF-fixdate header",
+      dateHeader ?? undefined
     );
   }
   return ms - receivedAtMs;
