@@ -119,10 +119,12 @@ describe("submitReceipt", () => {
   for (const [body, says] of [
     ["null", 'field "body" must be an object, received null'],
     ["[]", 'field "body" must be an object, received []'],
+    ['"ok"', 'field "body" must be an object, received "ok"'],
     [
       "<html>ok</html>",
       'field "body" must be JSON, received "<html>ok</html>"',
     ],
+    ['{"data":', 'field "body" must be JSON, received "{\\"data\\":"'],
   ] as const) {
     it(`refuses a 200 whose body is ${body}`, async () => {
       answer(200, body);
