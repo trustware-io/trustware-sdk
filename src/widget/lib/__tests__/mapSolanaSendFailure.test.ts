@@ -20,6 +20,11 @@ const NOT_SENT: MappedError = {
   message:
     "Solana's simulation rejected this transaction, so nothing was sent. Try again, or try a different amount or token.",
 };
+const SEND_FAILED: MappedError = {
+  category: "transaction_failed",
+  title: "Transaction Not Sent",
+  message: "The transaction couldn't be sent to Solana. Try again in a moment.",
+};
 const FAILED_ON_CHAIN: MappedError = {
   category: "transaction_failed",
   title: "Transaction Failed",
@@ -48,6 +53,26 @@ const CASES: [string, string, MappedError][] = [
     "a first send refused for another reason",
     `Solana transaction ${SIGNATURE} was not sent: Failed to broadcast Solana transaction: Transaction simulation failed: Attempt to debit an account but found no record of a prior credit..`,
     NOT_SENT,
+  ],
+  [
+    "a first send refused in words a wallet rejection uses",
+    `Solana transaction ${SIGNATURE} was not sent: Failed to broadcast Solana transaction: Transaction simulation failed: order cancelled, user rejected the request.`,
+    NOT_SENT,
+  ],
+  [
+    "a first send that got no answer",
+    `Solana transaction ${SIGNATURE} was not sent: Failed to fetch.`,
+    SEND_FAILED,
+  ],
+  [
+    "a first send no RPC took",
+    `Solana transaction ${SIGNATURE} was not sent: Failed to broadcast Solana transaction: all endpoints refused the connection.`,
+    SEND_FAILED,
+  ],
+  [
+    "a transaction that landed with an error naming a cancellation",
+    `Solana transaction ${SIGNATURE} failed on chain: {"InstructionError":[1,"OrderCancelledByUser"]}.`,
+    FAILED_ON_CHAIN,
   ],
   [
     "a transaction that landed with an error",

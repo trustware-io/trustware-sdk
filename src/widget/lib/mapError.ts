@@ -258,19 +258,34 @@ const NOT_ENOUGH_SOL: MappedError = {
     "Your wallet doesn't have enough SOL to cover this transaction's network fee and rent. Nothing was sent.",
 };
 
+const SIMULATION_REJECTED: MappedError = {
+  category: "transaction_failed",
+  title: "Transaction Not Sent",
+  message:
+    "Solana's simulation rejected this transaction, so nothing was sent. Try again, or try a different amount or token.",
+};
+
+// The first send failed without a simulation verdict: the request never got
+// an answer, or no RPC took the transaction. Nothing is known about the
+// transaction itself, so the message blames neither it nor the amount.
+const SEND_FAILED: MappedError = {
+  category: "transaction_failed",
+  title: "Transaction Not Sent",
+  message: "The transaction couldn't be sent to Solana. Try again in a moment.",
+};
+
 function mapSolanaSendFailure(failure: SolanaSendFailure): MappedError {
   switch (failure.kind) {
     case "not_sent":
-      // The proxy's preflight answer: "insufficient lamports" is the System
-      // Program's wording for a fee or rent the wallet can't pay.
-      return /insufficient (lamports|funds)/i.test(failure.reason)
-        ? NOT_ENOUGH_SOL
-        : {
-            category: "transaction_failed",
-            title: "Transaction Not Sent",
-            message:
-              "Solana's simulation rejected this transaction, so nothing was sent. Try again, or try a different amount or token.",
-          };
+      // "insufficient lamports" is the System Program's wording for a fee or
+      // rent the wallet can't pay, and "Transaction simulation failed" is how
+      // a Solana RPC reports a preflight refusal.
+      if (/insufficient (lamports|funds)/i.test(failure.reason)) {
+        return NOT_ENOUGH_SOL;
+      }
+      return /simulation failed/i.test(failure.reason)
+        ? SIMULATION_REJECTED
+        : SEND_FAILED;
     case "failed_on_chain":
       return {
         category: "transaction_failed",
@@ -290,6 +305,13 @@ function mapSolanaSendFailure(failure: SolanaSendFailure): MappedError {
 
 function classifyError(raw: unknown, msg: string): MappedError {
   const lower = msg.toLowerCase();
+
+  // ── Solana send ───────────────────────────────────────────────────────────
+  // Ahead of every substring rule: these messages carry a base58 signature
+  // and an RPC's own reason text, which can spell "rpc", "gas" or
+  // "cancelled" without meaning it.
+  const solanaFailure = parseSolanaSendFailure(msg);
+  if (solanaFailure) return mapSolanaSendFailure(solanaFailure);
 
   // ── Wallet rejections ──────────────────────────────────────────────────────
   const code = (raw as Record<string, unknown>)?.code;
@@ -335,12 +357,6 @@ function classifyError(raw: unknown, msg: string): MappedError {
         "This route's transaction can't be sent from here. Nothing was sent. Try a different token or chain.",
     };
   }
-
-  // ── Solana send ───────────────────────────────────────────────────────────
-  // Ahead of the substring rules: these messages carry a base58 signature,
-  // which can spell "rpc" or "gas" by chance.
-  const solanaFailure = parseSolanaSendFailure(msg);
-  if (solanaFailure) return mapSolanaSendFailure(solanaFailure);
 
   // ── Routing verdict ───────────────────────────────────────────────────────
   // Read the backend's own judgement first. It ran every provider and recorded
