@@ -2618,13 +2618,16 @@ export function SwapMode({
                   ? "Fees exceed amount received"
                   : "Review";
 
+  // Connecting the right wallet comes before the recipient and the quote,
+  // which it can change, so neither holds it back.
   const ctaDisabled =
     !hasTokens ||
     !hasAmount ||
     insufficient ||
-    (isConnected && needsDestAddress && !isValidDestAddress) ||
-    route.loading ||
-    feesExceedOutput;
+    (!sellNeedsWallet &&
+      ((isConnected && needsDestAddress && !isValidDestAddress) ||
+        route.loading ||
+        feesExceedOutput));
   const ctaAction =
     !isConnected || sellNeedsWallet
       ? handleConnectAndReview
