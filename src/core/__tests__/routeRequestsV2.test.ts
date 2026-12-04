@@ -118,32 +118,35 @@ describe("buildRoute leaves the route's addresses to the API", () => {
     assert.equal(calls[0].body.fromAddress, SOL_OWNER);
   });
 
-  it("refuses a BTC deposit route with no refund address before any request", async () => {
-    const calls = refuse(500, {});
-    await assert.rejects(
-      buildRoute({
-        ...REQUEST,
-        fromChain: "bitcoin",
-        fromAddress: BTC_OWNER,
-      }),
-      { message: "Refund address is required for BTC deposit routes." }
-    );
-    assert.deepEqual(calls, []);
-  });
-
-  it("sends a BTC deposit route that names a BTC refund address", async () => {
+  it("sends a Bitcoin-source route with no refund address: nothing is checked locally", async () => {
     const calls = refuse(400, SENDER_REJECTED);
     await assert.rejects(
       buildRoute({
         ...REQUEST,
         fromChain: "bitcoin",
         fromAddress: BTC_OWNER,
-        refundAddress: BTC_OWNER,
+      }),
+      { name: "RouteError", message: "request rejected: invalid address" }
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.fromChain, "bitcoin");
+    assert.equal(calls[0].body.fromAddress, BTC_OWNER);
+    assert.equal("refundAddress" in calls[0].body, false);
+  });
+
+  it("sends the refund address a host names, as given", async () => {
+    const calls = refuse(400, SENDER_REJECTED);
+    await assert.rejects(
+      buildRoute({
+        ...REQUEST,
+        fromChain: "bitcoin",
+        fromAddress: BTC_OWNER,
+        refundAddress: "not-an-address",
       }),
       { name: "RouteError" }
     );
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].body.refundAddress, BTC_OWNER);
+    assert.equal(calls[0].body.refundAddress, "not-an-address");
   });
 });
 

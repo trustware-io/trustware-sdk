@@ -562,8 +562,7 @@ refused (`rejected fromAddress: ...` or `rejected toAddress: ...`), and
 
 `buildRoute` does not check `fromAddress` or `toAddress` itself: the API's
 verdict is the one you get. Call `validateRouteAddresses` first if you want
-those cases caught before the request is spent. The one rule `buildRoute`
-enforces locally is that a BTC deposit route names a valid `refundAddress`.
+those cases caught before the request is spent.
 
 ### Provider Context
 

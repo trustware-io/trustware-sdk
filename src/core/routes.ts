@@ -20,7 +20,6 @@ import type {
   VaultDepositRequest,
 } from "../types";
 import { TrustwareConfigStore } from "src/config/store";
-import { validateBtcRefundAddress } from "../validation/address";
 import {
   isNativeTokenAddress,
   NATIVE_SOLANA,
@@ -256,18 +255,9 @@ export async function buildRoute(
   body: BuildRouteBody,
   signal?: AbortSignal
 ): Promise<BuildRouteResult> {
-  // The API judges fromAddress and toAddress on their chains and answers a
-  // 400 `invalid_address` naming the one it refused. Only the refund rule
-  // is checked here: the API has none.
-  const refund = validateBtcRefundAddress({
-    fromChain: body.fromChain,
-    toChain: body.toChain,
-    refundAddress: body.refundAddress,
-    direction: body.direction,
-  });
-  if (!refund.isValid) {
-    throw new Error(refund.error || "Invalid route addresses.");
-  }
+  // No address is checked here. The API judges fromAddress and toAddress on
+  // their chains and answers a 400 `invalid_address` naming the one it
+  // refused.
   assertValidPostHook(body.hooks);
   assertValidVaultRequest(body);
 
