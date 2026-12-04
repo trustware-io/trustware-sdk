@@ -119,6 +119,7 @@ export function useWalletTokenState({
 
             const updatedTokens = applyWalletTokenState({
               balances: accumulatedBalances,
+              complete: false,
               chains,
               selectedChain: selectedChainRef.current,
               selectedToken: selectedTokenRef.current,
@@ -129,6 +130,22 @@ export function useWalletTokenState({
             });
             isupdated = updatedTokens.length > 0;
           }
+          if (cancelled) {
+            return false;
+          }
+          // Every chain has answered: only now can a selected token be
+          // judged as one the wallet doesn't hold.
+          applyWalletTokenState({
+            balances: accumulatedBalances,
+            complete: true,
+            chains,
+            selectedChain: selectedChainRef.current,
+            selectedToken: selectedTokenRef.current,
+            setSelectedChain: setSelectedChainRef.current,
+            setSelectedToken: setSelectedTokenRef.current,
+            setYourWalletTokens,
+            tokens,
+          });
 
           return isupdated;
         } else {
@@ -143,6 +160,7 @@ export function useWalletTokenState({
           );
           const updatedTokens = applyWalletTokenState({
             balances,
+            complete: true,
             chains,
             selectedChain: selectedChainRef.current,
             selectedToken: selectedTokenRef.current,
@@ -236,8 +254,16 @@ export function useWalletTokenState({
   };
 }
 
-function applyWalletTokenState({
+/**
+ * Shows the wallet's rows and keeps the selected token in step with them.
+ * A held token is refreshed from its row. A token the wallet doesn't hold
+ * gives way to the largest holding, but only on a `complete` load: a
+ * streamed load arrives chain by chain, and a chain that hasn't answered
+ * yet says nothing about the token selected on it.
+ */
+export function applyWalletTokenState({
   balances,
+  complete,
   chains,
   selectedChain,
   selectedToken,
@@ -247,6 +273,7 @@ function applyWalletTokenState({
   tokens,
 }: {
   balances: Awaited<ReturnType<typeof getBalancesByAddress>>;
+  complete: boolean;
   chains: ChainDef[];
   selectedChain: ChainDef | null;
   selectedToken: Token | null | YourTokenData;
@@ -260,49 +287,37 @@ function applyWalletTokenState({
 
   setYourWalletTokens(sortedTokens);
 
-  const selectedTokenStillExists =
-    selectedToken &&
-    sortedTokens.some(
-      (token) =>
-        normalizeChainKey(token.chainId) ===
-          normalizeChainKey(selectedToken.chainId) &&
-        token.address === selectedToken.address
-    );
+  const heldSelectedToken = selectedToken
+    ? sortedTokens.find(
+        (token) =>
+          normalizeChainKey(token.chainId) ===
+            normalizeChainKey(selectedToken.chainId) &&
+          token.address === selectedToken.address
+      )
+    : undefined;
+  if (selectedToken && !heldSelectedToken && !complete) {
+    return updatedTokens;
+  }
 
   const nextSelectedToken =
-    selectedTokenStillExists && selectedToken
-      ? (sortedTokens.find(
-          (token) =>
-            normalizeChainKey(token.chainId) ===
-              normalizeChainKey(selectedToken.chainId) &&
-            token.address === selectedToken.address
-        ) ?? selectedToken)
-      : (sortedTokens.find((token) => Number(token.balance) > 0) ?? null);
+    heldSelectedToken ??
+    sortedTokens.find((token) => Number(token.balance) > 0) ??
+    null;
 
   setSelectedToken(nextSelectedToken);
 
+  // A wallet row always carries its chain.
+  const nextChain = nextSelectedToken?.chainData ?? null;
   if (
     nextSelectedToken &&
     (!selectedChain ||
       normalizeChainKey(selectedChain.chainId) !==
-        normalizeChainKey(
-          hasChainData(nextSelectedToken)
-            ? (nextSelectedToken.chainData?.chainId ?? null)
-            : nextSelectedToken.chainId
-        ))
+        normalizeChainKey(nextChain?.chainId ?? null))
   ) {
-    setSelectedChain(
-      hasChainData(nextSelectedToken)
-        ? (nextSelectedToken.chainData ?? null)
-        : null
-    );
+    setSelectedChain(nextChain);
   }
 
   return updatedTokens;
-}
-
-function hasChainData(token: Token | YourTokenData): token is YourTokenData {
-  return "chainData" in token;
 }
 
 export function mapWalletTokens(
