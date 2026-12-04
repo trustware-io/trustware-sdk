@@ -39,6 +39,35 @@ function describe(value: unknown): string {
   return json.length > 120 ? `${json.slice(0, 117)}...` : json;
 }
 
+/**
+ * A success response's body, parsed as JSON. A body that is not JSON (a
+ * truncated answer, an HTML error page behind a 200) breaks the contract like
+ * a missing field does, so it throws `ResponseShapeError` naming the body.
+ */
+export async function readJsonBody(
+  response: Response,
+  source: string
+): Promise<unknown> {
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    // JSON.parse throws only SyntaxError for a string argument.
+    throw new ResponseShapeError(source, "body", "JSON", text);
+  }
+}
+
+/**
+ * Every member of the string union `T`, listed once. A list that leaves a
+ * member out fails to compile, so a parser built on it can't silently refuse
+ * a value its type allows.
+ */
+export function closedSet<T extends string>() {
+  return <const L extends readonly T[]>(
+    values: L & ([T] extends [L[number]] ? unknown : never)
+  ): L => values;
+}
+
 export function isWireObject(value: unknown): value is WireObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -148,6 +177,17 @@ export function optionalString(
 ): string | undefined {
   if (!(key in wire)) return undefined;
   return requireString(wire, key, source, path);
+}
+
+export function optionalOneOf<T extends string>(
+  wire: WireObject,
+  key: string,
+  allowed: readonly T[],
+  source: string,
+  path = key
+): T | undefined {
+  if (!(key in wire)) return undefined;
+  return requireOneOf(wire, key, allowed, source, path);
 }
 
 export function optionalNumber(

@@ -6,8 +6,11 @@ import { parseRouteExpiresAt, parseServerClockOffsetMs } from "./routeExpiry";
 import {
   parseStepReceiptResult,
   parseTransactionStatus,
+  STATUS_SOURCE,
+  STEP_RECEIPT_SOURCE,
   type StepReceiptResult,
 } from "./statusWire";
+import { readJsonBody, readObject } from "./wire";
 import type {
   BuildRouteResult,
   PostHookRequest,
@@ -447,8 +450,12 @@ export async function submitStepReceipt(
     }
   );
   await assertOK(r);
-  const j = await r.json();
-  return parseStepReceiptResult(j.data);
+  const body = readObject(
+    await readJsonBody(r, STEP_RECEIPT_SOURCE),
+    STEP_RECEIPT_SOURCE,
+    "body"
+  );
+  return parseStepReceiptResult(body.data);
 }
 
 /**
@@ -475,8 +482,12 @@ export async function getStatus(intentId: string): Promise<Transaction> {
     }
   );
   await assertOK(r);
-  const j = await r.json();
-  return parseTransactionStatus(j.data);
+  const body = readObject(
+    await readJsonBody(r, STATUS_SOURCE),
+    STATUS_SOURCE,
+    "body"
+  );
+  return parseTransactionStatus(body.data);
 }
 
 /**

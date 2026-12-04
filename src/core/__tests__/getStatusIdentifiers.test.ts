@@ -22,6 +22,60 @@ function serve(payload: unknown) {
   return urls;
 }
 
+/** Serves `text` as the whole 200 body, for an envelope that is not one. */
+function serveRaw(text: string) {
+  globalThis.fetch = (() =>
+    Promise.resolve(
+      new Response(text, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    )) as typeof globalThis.fetch;
+}
+
+/** The 200 bodies that are not a `{ data }` envelope, and what each says. */
+const brokenEnvelopes = [
+  ["null", 'field "body" must be an object, received null'],
+  ["[]", 'field "body" must be an object, received []'],
+  ['"ok"', 'field "body" must be an object, received "ok"'],
+  [
+    "<html>bad gateway</html>",
+    'field "body" must be JSON, received "<html>bad gateway</html>"',
+  ],
+  ['{"data":', 'field "body" must be JSON, received "{\\"data\\":"'],
+] as const;
+
+describe("a 200 that is not an envelope", () => {
+  beforeEach(() => {
+    TrustwareConfigStore.init({
+      apiKey: "test-key",
+      routes: { toChain: "8453", toToken: "0xtoken" },
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  for (const [text, says] of brokenEnvelopes) {
+    it(`getStatus refuses ${text}`, async () => {
+      serveRaw(text);
+      await assert.rejects(() => getStatus("intent-1"), {
+        name: "ResponseShapeError",
+        message: `GET /route-intent/{id}/status: ${says}`,
+      });
+    });
+
+    it(`submitStepReceipt refuses ${text}`, async () => {
+      serveRaw(text);
+      await assert.rejects(() => submitStepReceipt("intent-1", 0, "0xa"), {
+        name: "ResponseShapeError",
+        message: `POST /route-intent/{id}/steps/{index}/receipt: ${says}`,
+      });
+    });
+  }
+});
+
 describe("getStatus", () => {
   beforeEach(() => {
     TrustwareConfigStore.init({

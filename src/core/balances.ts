@@ -11,6 +11,7 @@ import {
   ResponseShapeError,
   optionalString,
   readArray,
+  readJsonBody,
   readObject,
   requireBoolean,
   requireNumber,
@@ -299,17 +300,16 @@ export function mergeBalanceWrappers(
   return Array.from(merged.values());
 }
 
-function toSummary(
-  frame: Record<string, unknown>,
-  address: string
-): BalanceStreamSummary {
-  const total = toNumberOrUndefined(frame.total) ?? 0;
+/** The stream's closing line. The backend always sends every field. */
+function parseSummary(line: WireObject): BalanceStreamSummary {
+  const at = (key: string) => `line.${key}`;
+  const source = BALANCES_STREAM_SOURCE;
   return {
-    address: toStringOrUndefined(frame.address) ?? address,
-    partial: Boolean(frame.partial),
-    completed: toNumberOrUndefined(frame.completed) ?? 0,
-    total,
-    elapsedMs: toNumberOrUndefined(frame.elapsed),
+    address: requireString(line, "address", source, at("address")),
+    partial: requireBoolean(line, "partial", source, at("partial")),
+    completed: requireNumber(line, "completed", source, at("completed")),
+    total: requireNumber(line, "total", source, at("total")),
+    elapsedMs: requireNumber(line, "elapsed", source, at("elapsed")),
   };
 }
 
@@ -325,7 +325,6 @@ type StreamLine =
  */
 function parseStreamLine(
   line: string,
-  address: string,
   strict: boolean | undefined
 ): StreamLine | null {
   let parsed: unknown;
@@ -345,7 +344,7 @@ function parseStreamLine(
     // The backend closes the stream with a summary line carrying `partial`.
     // It is not a chunk: hand it to the caller instead of dropping it.
     case "summary":
-      return { kind: "summary", summary: toSummary(wire, address) };
+      return { kind: "summary", summary: parseSummary(wire) };
     default:
       throw new ResponseShapeError(
         BALANCES_STREAM_SOURCE,
@@ -372,7 +371,7 @@ async function parseStreamingBalances(
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = parseStreamLine(trimmed, address, options.strict);
+      const parsed = parseStreamLine(trimmed, options.strict);
       if (!parsed) continue;
       if (parsed.kind === "summary") {
         options.onSummary?.(parsed.summary);
@@ -475,7 +474,9 @@ export async function getBalancesByAddress(
     headers: jsonHeaders(),
   });
   if (!r.ok) throw new Error(`balances: HTTP ${r.status}`);
-  const { partial, results } = parseBalancesBody(await r.json());
+  const { partial, results } = parseBalancesBody(
+    await readJsonBody(r, BALANCES_SOURCE)
+  );
 
   // The buffered response carries the same `partial` flag the stream reports in
   // its summary frame. Reporting it here too means a consumer's onSummary fires
@@ -528,7 +529,9 @@ export async function* getBalancesByAddressStream(
     if (contentType.includes("application/json")) {
       // Asked to stream, answered buffered — the shape a caller is least likely
       // to notice, so it reports its summary like every other path.
-      const { partial, results } = parseBalancesBody(await response.json());
+      const { partial, results } = parseBalancesBody(
+        await readJsonBody(response, BALANCES_SOURCE)
+      );
       opts.onSummary?.({
         address,
         partial,

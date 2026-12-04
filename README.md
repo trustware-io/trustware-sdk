@@ -437,13 +437,13 @@ The SDK calls the Trustware API at `/api/v2`, where every JSON field is
 camelCase, and the types it returns follow. If you read these off the objects
 the SDK returns, rename them:
 
-| Object | Before | Now |
-| --- | --- | --- |
-| `Transaction` | `origin_eoa` | `originEoa` |
-| `Transaction` | `landed_amount_verified` | `landedAmountVerified` |
-| `WalletAddressBalanceWrapper` | `chain_id` | `chainId` |
-| `BalanceRow` | `chain_key` | `chainKey` |
-| `SponsorshipApproval` | `client_id`, `call_data_hash`, `valid_until` and the rest | `clientId`, `callDataHash`, `validUntil`, ... |
+| Object                        | Before                                                    | Now                                           |
+| ----------------------------- | --------------------------------------------------------- | --------------------------------------------- |
+| `Transaction`                 | `origin_eoa`                                              | `originEoa`                                   |
+| `Transaction`                 | `landed_amount_verified`                                  | `landedAmountVerified`                        |
+| `WalletAddressBalanceWrapper` | `chain_id`                                                | `chainId`                                     |
+| `BalanceRow`                  | `chain_key`                                               | `chainKey`                                    |
+| `SponsorshipApproval`         | `client_id`, `call_data_hash`, `valid_until` and the rest | `clientId`, `callDataHash`, `validUntil`, ... |
 
 `Transaction` and its `steps` carry only the fields their types name; the raw
 snake_case keys that used to ride along are gone. `submitReceipt` resolves to
@@ -462,10 +462,9 @@ import { ResponseShapeError } from "@trustware/sdk";
 try {
   await Trustware.getStatus(intentId);
 } catch (err) {
-  if (err instanceof ResponseShapeError) {
-    // e.g. source "GET /route-intent/{id}/status", field "status"
-    reportBug({ source: err.source, field: err.field });
-  }
+  if (!(err instanceof ResponseShapeError)) throw err;
+  // e.g. source "GET /route-intent/{id}/status", field "status"
+  reportBug({ source: err.source, field: err.field });
 }
 ```
 

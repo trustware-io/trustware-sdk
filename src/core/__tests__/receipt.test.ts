@@ -116,6 +116,23 @@ describe("submitReceipt", () => {
     });
   });
 
+  for (const [body, says] of [
+    ["null", 'field "body" must be an object, received null'],
+    ["[]", 'field "body" must be an object, received []'],
+    [
+      "<html>ok</html>",
+      'field "body" must be JSON, received "<html>ok</html>"',
+    ],
+  ] as const) {
+    it(`refuses a 200 whose body is ${body}`, async () => {
+      answer(200, body);
+      await assert.rejects(submitReceipt(INTENT, TX_HASH), {
+        name: "ResponseShapeError",
+        message: `POST /route-intent/{id}/receipt: ${says}`,
+      });
+    });
+  }
+
   it("falls back to the status line for a body that isn't JSON", async () => {
     globalThis.fetch = (async () =>
       new Response("<html>bad gateway</html>", {

@@ -9,7 +9,8 @@ import { TrustwareConfigStore } from "../../config/store";
 const realFetch = globalThis.fetch;
 const USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 
-type Reply = { status?: number; body: unknown };
+/** `text` is sent as is, for a body that is not JSON; `body` is encoded. */
+type Reply = { status?: number } & ({ body: unknown } | { text: string });
 
 /** Serves `replies` by path, recording every URL asked for. */
 function serve(replies: Record<string, Reply>) {
@@ -20,7 +21,8 @@ function serve(replies: Record<string, Reply>) {
     const path = new URL(url).pathname;
     const reply = replies[path];
     if (!reply) throw new Error(`Unexpected request: ${url}`);
-    return new Response(JSON.stringify(reply.body), {
+    const payload = "text" in reply ? reply.text : JSON.stringify(reply.body);
+    return new Response(payload, {
       status: reply.status ?? 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -94,6 +96,74 @@ describe("price endpoints", () => {
         !(error instanceof ResponseShapeError) &&
         error.message ===
           'GET /price/native: priceUsd is not a positive price: "0"'
+    );
+  });
+
+  for (const malformed of [
+    "2USD",
+    "Infinity",
+    "NaN",
+    "-1.00000000",
+    "1e3",
+    " 3000.00000000",
+    "3000.",
+    ".5",
+    "0x10",
+    "3,000.00",
+    // Digits only, but past what a double holds.
+    "9".repeat(400),
+  ]) {
+    it(`refuses priceUsd ${JSON.stringify(malformed.slice(0, 20))} as a broken body`, async () => {
+      serve({ "/api/v2/price/native": nativeV2(malformed) });
+
+      await assert.rejects(
+        () => fetchNativePriceUsd(8453),
+        (error: unknown) => {
+          assert.ok(error instanceof ResponseShapeError);
+          assert.equal(error.source, "GET /price/native");
+          assert.equal(error.field, "data.priceUsd");
+          assert.equal(error.received, malformed);
+          return true;
+        }
+      );
+    });
+  }
+
+  it("names priceUsd and the value in the message", async () => {
+    serve({ "/api/v2/price/token": nativeV2("2USD") });
+
+    await assert.rejects(() => fetchTokenPriceUsd(8453, USDC), {
+      name: "ResponseShapeError",
+      message:
+        'GET /price/token: field "data.priceUsd" must be a decimal string, received "2USD"',
+    });
+  });
+
+  for (const [text, price] of [
+    ["0.00000001", 0.00000001],
+    ["1", 1],
+    ["98765.43210000", 98765.4321],
+  ] as const) {
+    it(`reads the decimal ${text}`, async () => {
+      serve({ "/api/v2/price/native": nativeV2(text) });
+      assert.equal(await fetchNativePriceUsd(8453), price);
+    });
+  }
+
+  it("refuses a 200 whose body is not JSON, naming the body", async () => {
+    serve({ "/api/v2/price/native": { text: '{"data":{"priceUsd":"30' } });
+
+    await assert.rejects(
+      () => fetchNativePriceUsd(8453),
+      (error: unknown) => {
+        assert.ok(error instanceof ResponseShapeError);
+        assert.equal(error.field, "body");
+        assert.equal(
+          error.message,
+          'GET /price/native: field "body" must be JSON, received "{\\"data\\":{\\"priceUsd\\":\\"30"'
+        );
+        return true;
+      }
     );
   });
 
@@ -183,6 +253,41 @@ describe("estimateRelayFeeInToken", () => {
       () => estimateRelayFeeInToken(valueWei, fromAmountWei, "100", 8453),
       (error: unknown) =>
         error instanceof ResponseShapeError && error.field === "data.priceUsd"
+    );
+  });
+
+  it("throws, not 0n, for a token price with trailing text", async () => {
+    serve({
+      "/api/v2/price/native": nativeV2("3000.00000000"),
+      "/api/v2/price/token": {
+        body: { data: { priceUsd: "2USD", chainId: "8453" } },
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        estimateRelayFeeInToken(
+          valueWei,
+          fromAmountWei,
+          undefined,
+          8453,
+          USDC,
+          6
+        ),
+      (error: unknown) =>
+        error instanceof ResponseShapeError &&
+        error.source === "GET /price/token" &&
+        error.field === "data.priceUsd"
+    );
+  });
+
+  it("throws, not 0n, for a truncated native price body", async () => {
+    serve({ "/api/v2/price/native": { text: '{"data":' } });
+
+    await assert.rejects(
+      () => estimateRelayFeeInToken(valueWei, fromAmountWei, "100", 8453),
+      (error: unknown) =>
+        error instanceof ResponseShapeError && error.field === "body"
     );
   });
 });

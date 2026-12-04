@@ -531,6 +531,110 @@ describe("address balances", () => {
     );
   });
 
+  const goodSummary = JSON.parse(summaryFrame(true)) as Record<string, unknown>;
+  const without = (key: string) => {
+    const copy = { ...goodSummary };
+    delete copy[key];
+    return copy;
+  };
+  for (const [name, summary, field, says] of [
+    [
+      "a partial sent as a string",
+      { ...goodSummary, partial: "false" },
+      "line.partial",
+      'must be a boolean, received "false"',
+    ],
+    [
+      "no partial",
+      without("partial"),
+      "line.partial",
+      "must be a boolean, received nothing (missing)",
+    ],
+    [
+      "no address",
+      without("address"),
+      "line.address",
+      "must be a non-empty string, received nothing (missing)",
+    ],
+    [
+      "a completed sent as a string",
+      { ...goodSummary, completed: "2" },
+      "line.completed",
+      'must be a finite number, received "2"',
+    ],
+    [
+      "no total",
+      without("total"),
+      "line.total",
+      "must be a finite number, received nothing (missing)",
+    ],
+    [
+      "no elapsed",
+      without("elapsed"),
+      "line.elapsed",
+      "must be a finite number, received nothing (missing)",
+    ],
+  ] as const) {
+    it(`refuses a summary with ${name}, then answers from the buffered path`, async () => {
+      const events: { type: string; message?: string }[] = [];
+      TrustwareConfigStore.init({
+        apiKey: "test_api_key",
+        mode: "deposit",
+        routes: { toChain: "8453", toToken: "USDC" },
+        features: { balanceStreaming: true },
+        onEvent: (event) => events.push(event as { type: string }),
+      });
+      fetchStub = stubFetch((url) =>
+        url.includes("stream=1")
+          ? ndjsonResponse([
+              chainFrame("8453", "ETH", "1"),
+              JSON.stringify(summary),
+            ])
+          : bufferedResponse(false)
+      );
+
+      const summaries: BalanceStreamSummary[] = [];
+      await drain(
+        getBalancesByAddressStream(ADDRESS, {
+          onSummary: (s) => summaries.push(s),
+        })
+      );
+
+      assert.deepEqual(
+        events
+          .filter((event) => event.type === "balance_stream_fallback")
+          .map((event) => event.message),
+        [`GET /data/balances/{address}?stream=1: field "${field}" ${says}`]
+      );
+      // Only the buffered answer's summary: the broken one never reached it.
+      assert.deepEqual(summaries, [
+        { address: ADDRESS, partial: false, completed: 1, total: 1 },
+      ]);
+    });
+  }
+
+  it("refuses a buffered body that is not JSON, naming the body", async () => {
+    fetchStub = stubFetch(
+      () =>
+        new Response("<html>bad gateway</html>", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+    );
+    TrustwareConfigStore.init({
+      apiKey: "test_api_key",
+      mode: "deposit",
+      routes: { toChain: "8453", toToken: "USDC" },
+      features: { balanceStreaming: false },
+    });
+
+    await assert.rejects(() => getBalancesByAddress(ADDRESS), {
+      name: "ResponseShapeError",
+      message:
+        'GET /data/balances/{address}: field "body" must be JSON, received "<html>bad gateway</html>"',
+    });
+  });
+
   it("refuses a stream line type it does not know", async () => {
     const events: { type: string; message?: string }[] = [];
     TrustwareConfigStore.init({

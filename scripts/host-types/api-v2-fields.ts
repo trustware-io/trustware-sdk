@@ -57,11 +57,10 @@ export async function reportBrokenResponse(intentId: string): Promise<void> {
   try {
     await Trustware.getStatus(intentId);
   } catch (err) {
-    if (err instanceof ResponseShapeError) {
-      reportBug({ source: err.source, field: err.field });
-      const received: unknown = err.received;
-      void received;
-    }
+    if (!(err instanceof ResponseShapeError)) throw err;
+    reportBug({ source: err.source, field: err.field });
+    const received: unknown = err.received;
+    void received;
   }
 }
 

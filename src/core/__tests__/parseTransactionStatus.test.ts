@@ -326,6 +326,68 @@ describe("parseTransactionStatus", () => {
     });
   }
 
+  const enumFields = [
+    ["senderVerification", ["verified", "unverified", "skipped"]],
+    [
+      "intentStatus",
+      ["created", "submitted", "bridging", "success", "failed", "expired"],
+    ],
+    [
+      "sponsorshipStatus",
+      [
+        "requested",
+        "approved",
+        "rejected",
+        "submitted",
+        "settled",
+        "failed",
+        "expired",
+      ],
+    ],
+  ] as const;
+  const stub = {
+    intentId: "intent-1",
+    status: "submitted",
+    createDate: "2026-11-09T12:00:00Z",
+  };
+
+  for (const [field, allowed] of enumFields) {
+    it(`reads every ${field} the backend's constraint allows`, () => {
+      for (const value of allowed) {
+        const tx = parseTransactionStatus({ ...stub, [field]: value });
+        assert.equal(tx[field], value);
+      }
+    });
+
+    it(`leaves an absent ${field} absent`, () => {
+      assert.equal(field in parseTransactionStatus(stub), false);
+    });
+
+    for (const bad of [
+      `${allowed[0]}_typo`,
+      "",
+      allowed[0].toUpperCase(),
+      1,
+      null,
+    ]) {
+      it(`rejects ${field} ${JSON.stringify(bad)}`, () => {
+        assert.throws(
+          () => parseTransactionStatus({ ...stub, [field]: bad }),
+          (error: unknown) => {
+            assert.ok(error instanceof ResponseShapeError);
+            assert.equal(error.field, field);
+            assert.equal(
+              error.message,
+              `GET /route-intent/{id}/status: field "${field}" must be one of ` +
+                `${allowed.join(", ")}, received ${JSON.stringify(bad)}`
+            );
+            return true;
+          }
+        );
+      });
+    }
+  }
+
   it("rejects a body that is not an object", () => {
     for (const body of [null, undefined, "success", [], 7]) {
       assert.throws(

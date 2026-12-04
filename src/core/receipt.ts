@@ -1,6 +1,11 @@
 /* core/receipt.ts */
 import { apiBase, HttpError, jsonHeaders, rateLimitedFetch } from "./http";
-import { readObject, requireString, ResponseShapeError } from "./wire";
+import {
+  readJsonBody,
+  readObject,
+  requireString,
+  ResponseShapeError,
+} from "./wire";
 
 /**
  * What one commit names: the body of
@@ -170,8 +175,12 @@ export async function commitReceipt(
     }
   );
   if (!r.ok) await throwCommitRefusal(r);
-  const j = await r.json();
-  return parseCommitResult(j.data);
+  const body = readObject(
+    await readJsonBody(r, COMMIT_SOURCE),
+    COMMIT_SOURCE,
+    "body"
+  );
+  return parseCommitResult(body.data);
 }
 
 /**

@@ -1,8 +1,16 @@
-import type { IntentExecutionStep, Transaction } from "../types";
+import type {
+  IntentExecutionStep,
+  IntentLifecycleStatus,
+  SenderVerification,
+  SponsorshipStatus,
+  Transaction,
+} from "../types";
 import {
   ResponseShapeError,
+  closedSet,
   optionalBoolean,
   optionalNumber,
+  optionalOneOf,
   optionalString,
   optionalStringOrNumber,
   readArray,
@@ -22,7 +30,7 @@ import {
  * the tables below are the one place that says so.
  */
 
-const STATUS_SOURCE = "GET /route-intent/{id}/status";
+export const STATUS_SOURCE = "GET /route-intent/{id}/status";
 export const STEP_RECEIPT_SOURCE =
   "POST /route-intent/{id}/steps/{index}/receipt";
 
@@ -37,13 +45,11 @@ const TRANSACTION_STRING_FIELDS = {
   requestId: "requestId",
   providerRequestId: "providerRequestId",
   providerQuoteId: "providerQuoteId",
-  senderVerification: "senderVerification",
   senderVerificationDetail: "senderVerificationDetail",
   routingProvider: "routingProvider",
   sourceTxHash: "sourceTxHash",
   destTxHash: "destTxHash",
   expiresAt: "expiresAt",
-  intentStatus: "intentStatus",
   quoteToAmountUsd: "quoteToAmountUSD",
   fromChainTxUrl: "fromChainTxUrl",
   toChainTxUrl: "toChainTxUrl",
@@ -52,7 +58,6 @@ const TRANSACTION_STRING_FIELDS = {
   nextPollAt: "nextPollAt",
   updateDate: "updatedDate",
   sponsorshipRequestId: "sponsorshipRequestId",
-  sponsorshipStatus: "sponsorshipStatus",
   paymasterRuleId: "paymasterRuleId",
   paymasterAddress: "paymasterAddress",
   approvedSponsoredGasUsd: "approvedSponsoredGasUSD",
@@ -84,6 +89,38 @@ const TRANSACTION_STRING_OR_NUMBER_FIELDS = {
   toChainId: "toChainId",
   toAmountWei: "toAmountWei",
 } as const satisfies Record<string, keyof Transaction>;
+
+/**
+ * Closed sets, each the backend's database constraint: `intent_status`
+ * (V1, `expired` from V50), `transactions.sender_verification` (V45) and
+ * `sponsorship_requests.status` (V19). A value outside one breaks the
+ * contract. The top-level `status` is not here: an unknown one keeps a
+ * poll going (see `getStatus`).
+ */
+const TRANSACTION_ENUM_FIELDS = {
+  senderVerification: closedSet<SenderVerification>()([
+    "verified",
+    "unverified",
+    "skipped",
+  ]),
+  intentStatus: closedSet<IntentLifecycleStatus>()([
+    "created",
+    "submitted",
+    "bridging",
+    "success",
+    "failed",
+    "expired",
+  ]),
+  sponsorshipStatus: closedSet<SponsorshipStatus>()([
+    "requested",
+    "approved",
+    "rejected",
+    "submitted",
+    "settled",
+    "failed",
+    "expired",
+  ]),
+} as const satisfies Partial<Record<keyof Transaction, readonly string[]>>;
 
 /** Provider payloads: only the field name is the API's, the content is not. */
 const TRANSACTION_PAYLOAD_FIELDS = {
@@ -133,6 +170,10 @@ export function parseTransactionStatus(raw: unknown): Transaction {
   copyFields(wire, out, TRANSACTION_PAYLOAD_FIELDS, (w, key) =>
     key in w ? w[key] : undefined
   );
+  for (const [key, allowed] of Object.entries(TRANSACTION_ENUM_FIELDS)) {
+    const value = optionalOneOf(wire, key, allowed, STATUS_SOURCE);
+    if (value !== undefined) out[key] = value;
+  }
 
   if ("steps" in wire) {
     out.steps = readArray(wire.steps, STATUS_SOURCE, "steps").map(
@@ -146,17 +187,17 @@ export function parseTransactionStatus(raw: unknown): Transaction {
   return out as Transaction;
 }
 
-const STEP_KINDS = [
+const STEP_KINDS = closedSet<IntentExecutionStep["stepKind"]>()([
   "approve",
   "main",
-] as const satisfies readonly IntentExecutionStep["stepKind"][];
-const STEP_STATUSES = [
+]);
+const STEP_STATUSES = closedSet<IntentExecutionStep["status"]>()([
   "planned",
   "submitted",
   "confirmed",
   "failed",
   "skipped",
-] as const satisfies readonly IntentExecutionStep["status"][];
+]);
 
 /** One step of an intent's execution plan. */
 export function parseExecutionStep(
