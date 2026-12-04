@@ -81,7 +81,14 @@ function mapRouteFacts(facts: RouteErrorFacts): MappedError | null {
   // that cannot be valid on its chain. Ahead of everything else, since
   // neither "no route" nor "try again" is true — the request has to change.
   if (facts.rejected) {
-    return INVALID_ADDRESS;
+    switch (facts.rejectedField) {
+      case "fromAddress":
+        return INVALID_SENDER_ADDRESS;
+      case "toAddress":
+        return INVALID_RECIPIENT_ADDRESS;
+      case null:
+        return INVALID_ADDRESS;
+    }
   }
 
   // A provider that never answered is not evidence about the pair — saying "no
@@ -192,11 +199,30 @@ export function mapError(raw: unknown): MappedError {
   return rememberSelfMapped(classifyError(raw, msg), msg);
 }
 
+// Which address the API refused is known only from a RouteError's provider
+// outcomes. Without them (a flattened summary, or an outcome that names no
+// field) the message blames neither side.
 const INVALID_ADDRESS: MappedError = {
   category: "invalid_address",
   title: "Invalid Address",
   message:
+    "An address in this request is not valid for its network. Check the addresses and try again.",
+};
+
+const INVALID_RECIPIENT_ADDRESS: MappedError = {
+  category: "invalid_address",
+  title: "Invalid Address",
+  message:
     "The recipient address is not valid for the selected network. Check the address and try again.",
+};
+
+// The widget sends from the connected wallet, so a refused sender is the
+// wallet being on another network family than the token it would send.
+const INVALID_SENDER_ADDRESS: MappedError = {
+  category: "invalid_address",
+  title: "Wallet Can't Send From This Network",
+  message:
+    "Your connected wallet can't send from the network of the token you picked. Connect a wallet for that network, or pick a token on your wallet's network.",
 };
 
 const DESTINATION_CALL_FAILED: MappedError = {
