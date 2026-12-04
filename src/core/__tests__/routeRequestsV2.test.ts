@@ -5,6 +5,7 @@ import {
   buildRoute,
   type BuildRouteBody,
 } from "../routes";
+import { isRouteError, parseRouteError } from "../routeError";
 import { TrustwareConfigStore } from "../../config/store";
 
 const realFetch = globalThis.fetch;
@@ -42,6 +43,109 @@ function serve(payload: unknown) {
   }) as typeof fetch;
   return calls;
 }
+
+const SOL_OWNER = "CA2Xkw6pfxMUdJnfN9AsP6ZaaGxbjHvPKTCY3Ptb6nJ4";
+const BTC_OWNER = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+
+/** The API's 400 for a Solana sender on Base, as the local backend answered
+ *  it on 2026-12-04 (one outcome kept per kind). */
+const SENDER_REJECTED = {
+  code: "invalid_address",
+  error: "request rejected: invalid address",
+  providers: [
+    {
+      name: "relay",
+      outcome: "rejected",
+      code: "invalid_address",
+      message:
+        'provider "relay" rejected fromAddress: invalid EVM address format',
+    },
+    {
+      name: "uniswap",
+      outcome: "declined",
+      code: "chain_unsupported",
+      message:
+        'provider "uniswap" does not support toChain "solana-mainnet-beta" (solana)',
+    },
+  ],
+  requestId: "7bd9de82-745c-4056-acc9-4d4788e72c50",
+};
+
+function refuse(status: number, body: unknown) {
+  const calls: Call[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+    });
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  return calls;
+}
+
+describe("buildRoute leaves the route's addresses to the API", () => {
+  beforeEach(() => {
+    TrustwareConfigStore.init({
+      apiKey: "test-key",
+      routes: { toChain: "8453", toToken: "USDC" },
+    });
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it("sends a Solana sender on Base and throws the API's invalid_address verdict", async () => {
+    const calls = refuse(400, SENDER_REJECTED);
+    const request: BuildRouteBody = {
+      ...REQUEST,
+      toChain: "solana-mainnet-beta",
+      fromAddress: SOL_OWNER,
+      toAddress: SOL_OWNER,
+    };
+
+    await assert.rejects(buildRoute(request), (error: unknown) => {
+      assert.ok(isRouteError(error));
+      assert.equal(error.status, 400);
+      assert.equal(error.code, "invalid_address");
+      assert.equal(error.message, "request rejected: invalid address");
+      assert.deepEqual(parseRouteError(error)?.rejectedField, "fromAddress");
+      return true;
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.fromAddress, SOL_OWNER);
+  });
+
+  it("refuses a BTC deposit route with no refund address before any request", async () => {
+    const calls = refuse(500, {});
+    await assert.rejects(
+      buildRoute({
+        ...REQUEST,
+        fromChain: "bitcoin",
+        fromAddress: BTC_OWNER,
+      }),
+      { message: "Refund address is required for BTC deposit routes." }
+    );
+    assert.deepEqual(calls, []);
+  });
+
+  it("sends a BTC deposit route that names a BTC refund address", async () => {
+    const calls = refuse(400, SENDER_REJECTED);
+    await assert.rejects(
+      buildRoute({
+        ...REQUEST,
+        fromChain: "bitcoin",
+        fromAddress: BTC_OWNER,
+        refundAddress: BTC_OWNER,
+      }),
+      { name: "RouteError" }
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.refundAddress, BTC_OWNER);
+  });
+});
 
 describe("route requests on /api/v2", () => {
   beforeEach(() => {

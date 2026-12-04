@@ -543,7 +543,7 @@ Trustware.setDestinationAddress("0xDestination...");
 - `getStatus`, `pollStatus` — read a transaction through to a terminal state.
 - `getBalances`, `getBalancesByAddress`, `getBalancesByAddressStream`.
 - `useChains`, `useTokens` — React hooks over the chain and token registries.
-- `validateAddressForChain`, `validateRouteAddresses` — check addresses before you spend a request.
+- `validateAddressForChain`, `validateRouteAddresses` — check addresses yourself, before you spend a request.
 
 There is no `getQuote`: the estimate is part of the route, on
 `route.route?.estimate` and `route.finalExchangeRate`.
@@ -556,8 +556,14 @@ whose fees exceed what it delivers, throwing a `RouteError` with code
 An address the backend cannot accept on its chain (wrong EIP-55 checksum, not a
 Solana public key) comes back as a 400 `RouteError` with code `invalid_address`
 and one `rejected` provider outcome per provider. No provider was called; fix
-the request rather than retry it. `validateRouteAddresses` catches the same
-cases client-side before the request is spent.
+the request rather than retry it. Each outcome's `message` names the field it
+refused (`rejected fromAddress: ...` or `rejected toAddress: ...`), and
+`parseRouteError(error).rejectedField` reads it for you.
+
+`buildRoute` does not check `fromAddress` or `toAddress` itself: the API's
+verdict is the one you get. Call `validateRouteAddresses` first if you want
+those cases caught before the request is spent. The one rule `buildRoute`
+enforces locally is that a BTC deposit route names a valid `refundAddress`.
 
 ### Provider Context
 

@@ -194,6 +194,58 @@ function validateAddressForRouteChain(
   }
 }
 
+/** Whether a route is a deposit: named one, or BTC or Solana paying into an
+ *  EVM or Cosmos chain. */
+function isDepositRoute(
+  fromType: ChainType,
+  toType: ChainType,
+  direction: string | undefined
+): boolean {
+  return (
+    direction?.trim().toLowerCase() === "deposit" ||
+    ((toType === "evm" || toType === "cosmos") &&
+      (fromType === "bitcoin" || fromType === "solana"))
+  );
+}
+
+/**
+ * A BTC deposit route must name a valid BTC refund address: a failed
+ * deposit has no sending account to go back to. Valid for every other
+ * route. `buildRoute` enforces this one rule itself, since the routing API
+ * has no equivalent; it leaves `fromAddress` and `toAddress` to the API.
+ */
+export function validateBtcRefundAddress(params: {
+  fromChain?: ChainDef | ChainType | string | null;
+  toChain?: ChainDef | ChainType | string | null;
+  refundAddress?: string;
+  direction?: string;
+}): AddressValidationResult {
+  const fromType = normalizeChainType(params.fromChain);
+  const toType = normalizeChainType(params.toChain);
+  if (
+    fromType !== "bitcoin" ||
+    !toType ||
+    !isDepositRoute(fromType, toType, params.direction)
+  ) {
+    return { isValid: true };
+  }
+  const refundAddress = params.refundAddress?.trim();
+  if (!refundAddress) {
+    return {
+      isValid: false,
+      error: "Refund address is required for BTC deposit routes.",
+    };
+  }
+  const refundResult = validateBtcAddress(refundAddress);
+  if (!refundResult.isValid) {
+    return {
+      isValid: false,
+      error: `Refund address: ${refundResult.error ?? "Invalid address."}`,
+    };
+  }
+  return { isValid: true };
+}
+
 export function validateRouteAddresses(params: {
   fromChain?: ChainDef | ChainType | string | null;
   toChain?: ChainDef | ChainType | string | null;
@@ -218,13 +270,7 @@ export function validateRouteAddresses(params: {
     return { isValid: false, error: "Route addresses are required." };
   }
 
-  const normalizedDirection = params.direction?.trim().toLowerCase();
-  const isDepositFlow =
-    normalizedDirection === "deposit" ||
-    ((toType === "evm" || toType === "cosmos") &&
-      (fromType === "bitcoin" || fromType === "solana"));
-
-  if (isDepositFlow) {
+  if (isDepositRoute(fromType, toType, params.direction)) {
     const fromResult = validateAddressForRouteChain(
       fromAddress,
       fromType,
@@ -246,23 +292,7 @@ export function validateRouteAddresses(params: {
         error: `To address: ${toResult.error ?? "Invalid address."}`,
       };
     }
-    if (fromType === "bitcoin") {
-      const refundAddress = params.refundAddress?.trim();
-      if (!refundAddress) {
-        return {
-          isValid: false,
-          error: "Refund address is required for BTC deposit routes.",
-        };
-      }
-      const refundResult = validateBtcAddress(refundAddress);
-      if (!refundResult.isValid) {
-        return {
-          isValid: false,
-          error: `Refund address: ${refundResult.error ?? "Invalid address."}`,
-        };
-      }
-    }
-    return { isValid: true };
+    return validateBtcRefundAddress(params);
   }
 
   const fromResult = validateAddressForRouteChain(
