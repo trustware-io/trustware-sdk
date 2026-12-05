@@ -507,6 +507,33 @@ describe("walletManager and a companion wallet", () => {
     assert.equal(walletManager.status, "idle");
   });
 
+  it("ends with no wallet connected, and says so, when the companion cannot be adopted", async () => {
+    const evm = evmProvider();
+    evm.on = () => {
+      throw new Error("provider.on is not supported");
+    };
+    const solana = await connectPhantomSolana(evm);
+    const statuses: string[] = [];
+    const unsubscribe = walletManager.onChange((status) =>
+      statuses.push(status)
+    );
+
+    await assert.rejects(switchToCompanion(), {
+      message: "provider.on is not supported",
+    });
+    unsubscribe();
+
+    assert.equal(walletManager.status, "error");
+    assert.equal(walletManager.error, "provider.on is not supported");
+    assert.equal(walletManager.isConnected, false);
+    assert.equal(walletManager.wallet, null);
+    assert.equal(walletManager.connectedVia, null);
+    assert.equal(walletManager.connectedWalletId, null);
+    assert.deepEqual(statuses, ["error"]);
+    assert.equal(solana.listenerCount("disconnect"), 0);
+    assert.equal(connectedCompanion(), null);
+  });
+
   it("connects nothing when the user disconnected while the companion's prompt was open", async () => {
     let approve = () => {};
     const approval = new Promise<void>((resolve) => {

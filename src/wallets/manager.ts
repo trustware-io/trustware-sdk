@@ -244,8 +244,19 @@ class WalletManager {
   static {
     replaceConnectedWallet = async (manager, target, api) => {
       manager.clearConnectedState();
-      await manager.adoptExtensionWallet(target, api);
-      manager.emit();
+      try {
+        await manager.adoptExtensionWallet(target, api);
+      } catch (error) {
+        // The first wallet is already gone. End as a failed
+        // `connectDetected` does, with no wallet and the error on the
+        // manager, so listeners never see a half-adopted wallet.
+        manager._error = error instanceof Error ? error.message : String(error);
+        manager._status = "error";
+        manager.clearConnectedState();
+        throw error;
+      } finally {
+        manager.emit();
+      }
     };
   }
 
