@@ -11,6 +11,8 @@ const COMPANION_WALLET_IDS: ReadonlyMap<string, WalletId> = new Map<
 >([
   ["phantom-solana", "phantom-evm"],
   ["phantom-evm", "phantom-solana"],
+  ["metamask-solana", "metamask"],
+  ["metamask", "metamask-solana"],
 ]);
 
 /** The chain family a companion can serve. A "multi" entry is never one. */

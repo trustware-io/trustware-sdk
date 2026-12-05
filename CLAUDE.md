@@ -815,7 +815,11 @@ the local widget) found these. The user ruled "just fix them".
   `invalid_address` verdict. Deposit mode does not switch accounts yet.
   Verified on mainnet 2026-12-04: Phantom (Solana) connected, Base ETH
   sold for SOL from the EVM account (`0xf61d207f…b31c`), SOL delivered to
-  the filled Solana address.
+  the filled Solana address. And for MetaMask: MetaMask connected, SOL
+  sold for Base USDC from the Solana account (`5Dm9NLWz…3XVq`), USDC
+  delivered to the filled EVM address. MetaMask's Solana account is a
+  Wallet Standard wallet, wrapped by `walletStandardToSolanaProvider`
+  (`src/wallets/solana.ts`), so its signing path is not Phantom's.
 - **A streamed balance load keeps the selected token until every chain has
   answered.** Balances arrive chain by chain. `applyWalletTokenState` used
   to judge the selected token against each partial result, so a token on a

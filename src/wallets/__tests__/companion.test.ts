@@ -9,6 +9,7 @@ import {
 } from "src/wallets/companion";
 import { walletManager } from "src/wallets/manager";
 import { WALLETS } from "src/wallets/metadata";
+import { detectSolanaWallets } from "src/wallets/solana";
 
 const EVM_ADDRESS = "0x8867C472cee6598B6be3f1d4D1F8e77e79E8659b";
 const SOL_ADDRESS = "CA2Xkw6pfxMUdJnfN9AsP6ZaaGxbjHvPKTCY3Ptb6nJ4";
@@ -97,12 +98,85 @@ function detectedEvm(
   return { meta: metaOf(id), via: "eip6963", provider };
 }
 
+/**
+ * A Wallet Standard wallet named MetaMask, which is how MetaMask exposes its
+ * Solana account. `refuse` makes standard:connect fail.
+ */
+function metaMaskStandardWallet(options: { refuse?: string } = {}) {
+  const account = {
+    address: SOL_ADDRESS,
+    publicKey: new Uint8Array(32),
+    chains: ["solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"],
+    features: ["solana:signTransaction"],
+  };
+  const wallet = {
+    name: "MetaMask",
+    icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>",
+    chains: ["solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"],
+    accounts: [] as (typeof account)[],
+    connectCalls: [] as ({ silent?: boolean } | undefined)[],
+    features: {
+      "standard:connect": {
+        async connect(connectOptions?: { silent?: boolean }) {
+          wallet.connectCalls.push(connectOptions);
+          if (options.refuse) throw new Error(options.refuse);
+          return { accounts: [account] };
+        },
+      },
+    },
+  };
+  return wallet;
+}
+
+/**
+ * MetaMask (Solana) as the SDK detects it: through the Wallet Standard
+ * registry, wrapped by the SDK's own adapter. The window exists only for the
+ * detection call.
+ */
+function detectMetaMaskSolana(
+  standardWallet: ReturnType<typeof metaMaskStandardWallet>
+): DetectedWallet {
+  const globals = globalThis as { window?: unknown };
+  assert.equal(
+    globals.window,
+    undefined,
+    "test setup: a window already exists"
+  );
+  globals.window = {
+    dispatchEvent(event: Event & { detail?: { register(w: unknown): void } }) {
+      if (event.type === "wallet-standard:app-ready") {
+        event.detail?.register(standardWallet);
+      }
+      return true;
+    },
+  };
+  try {
+    const detected = detectSolanaWallets(WALLETS);
+    assert.deepEqual(
+      detected.map((wallet) => wallet.meta.id),
+      ["metamask-solana"]
+    );
+    return detected[0];
+  } finally {
+    delete globals.window;
+  }
+}
+
 describe("findCompanionWallet", () => {
   const phantomSolana = detectedSolana("phantom-solana", solanaProvider());
   const phantomEvm = detectedEvm("phantom-evm", evmProvider());
   const metamask = detectedEvm("metamask", evmProvider());
+  const metamaskSolana = detectedSolana("metamask-solana", solanaProvider());
   const solflare = detectedSolana("solflare", solanaProvider());
-  const all = [metamask, phantomEvm, phantomSolana, solflare];
+  const rabby = detectedEvm("rabby", evmProvider());
+  const all = [
+    metamask,
+    phantomEvm,
+    phantomSolana,
+    metamaskSolana,
+    solflare,
+    rabby,
+  ];
 
   it("pairs Phantom (Solana) with Phantom (EVM)", () => {
     assert.deepEqual(findCompanionWallet("phantom-solana", all), {
@@ -118,11 +192,66 @@ describe("findCompanionWallet", () => {
     });
   });
 
+  it("pairs MetaMask (Solana) with MetaMask", () => {
+    assert.deepEqual(findCompanionWallet("metamask-solana", all), {
+      wallet: metamask,
+      family: "evm",
+    });
+  });
+
+  it("pairs MetaMask with MetaMask (Solana)", () => {
+    assert.deepEqual(findCompanionWallet("metamask", all), {
+      wallet: metamaskSolana,
+      family: "solana",
+    });
+  });
+
   it("finds no companion for a wallet with no pair", () => {
-    for (const id of ["metamask", "solflare", "walletconnect", "nope"]) {
+    for (const id of ["rabby", "solflare", "walletconnect", "nope"]) {
       assert.equal(findCompanionWallet(id, all), null, id);
     }
     assert.equal(findCompanionWallet(null, all), null);
+  });
+
+  it("never pairs one app's account with another app's", () => {
+    assert.equal(
+      findCompanionWallet("metamask", [metamask, phantomSolana, solflare]),
+      null
+    );
+    assert.equal(
+      findCompanionWallet("metamask-solana", [metamaskSolana, phantomEvm]),
+      null
+    );
+    assert.equal(
+      findCompanionWallet("phantom-evm", [phantomEvm, metamaskSolana]),
+      null
+    );
+  });
+
+  it("makes every pair mutual and across chain families", () => {
+    const everyWallet: DetectedWallet[] = WALLETS.map((meta) => ({
+      meta,
+      via: meta.ecosystem === "solana" ? "solana-window" : "eip6963",
+      provider: {},
+    }));
+    const paired: string[] = [];
+    for (const wallet of everyWallet) {
+      const companion = findCompanionWallet(wallet.meta.id, everyWallet);
+      if (!companion) continue;
+      paired.push(wallet.meta.id);
+      assert.notEqual(companion.family, wallet.meta.ecosystem, wallet.meta.id);
+      assert.equal(
+        findCompanionWallet(companion.wallet.meta.id, everyWallet)?.wallet,
+        wallet,
+        wallet.meta.id
+      );
+    }
+    assert.deepEqual(paired.sort(), [
+      "metamask",
+      "metamask-solana",
+      "phantom-evm",
+      "phantom-solana",
+    ]);
   });
 
   it("finds no companion when the pair was not detected", () => {
@@ -392,6 +521,99 @@ describe("walletManager and a companion wallet", () => {
       message: "User rejected the request.",
     });
     assert.equal(walletManager.connectedWalletId, "phantom-solana");
+  });
+
+  it("connects MetaMask (Solana) in place of MetaMask", async () => {
+    const evm = evmProvider();
+    const standardWallet = metaMaskStandardWallet();
+    const metamask = detectedEvm("metamask", evm);
+    walletManager.setDetected([
+      metamask,
+      detectMetaMaskSolana(standardWallet),
+      detectedSolana("phantom-solana", solanaProvider()),
+    ]);
+    await walletManager.connectDetected(metamask);
+    assert.equal(walletManager.connectedWalletId, "metamask");
+    assert.equal(walletManager.companion?.wallet.meta.id, "metamask-solana");
+
+    const result = await walletManager.switchToCompanion();
+
+    assert.equal(result.kind, "switched");
+    assert.equal(walletManager.status, "connected");
+    assert.equal(walletManager.connectedWalletId, "metamask-solana");
+    assert.equal(walletManager.connectedVia, "extension");
+    assert.equal(walletManager.wallet?.ecosystem, "solana");
+    assert.equal(walletManager.address, SOL_ADDRESS);
+    assert.deepEqual(standardWallet.connectCalls, [{ silent: false }]);
+    assert.equal(evm.listenerCount("accountsChanged"), 0);
+    assert.equal(walletManager.companion?.wallet, metamask);
+  });
+
+  it("connects MetaMask in place of MetaMask (Solana)", async () => {
+    const evm = evmProvider();
+    const metamaskSolana = detectMetaMaskSolana(metaMaskStandardWallet());
+    walletManager.setDetected([
+      detectedEvm("metamask", evm),
+      metamaskSolana,
+      detectedEvm("phantom-evm", evmProvider()),
+    ]);
+    await walletManager.connectDetected(metamaskSolana);
+    assert.equal(walletManager.connectedWalletId, "metamask-solana");
+
+    const result = await walletManager.switchToCompanion();
+
+    assert.equal(result.kind, "switched");
+    assert.equal(walletManager.connectedWalletId, "metamask");
+    assert.equal(walletManager.wallet?.ecosystem, "evm");
+    assert.equal(walletManager.address, EVM_ADDRESS);
+    assert.equal(evm.listenerCount("accountsChanged"), 1);
+  });
+
+  it("reads MetaMask's Solana address while MetaMask stays connected", async () => {
+    const standardWallet = metaMaskStandardWallet();
+    const metamask = detectedEvm("metamask", evmProvider());
+    walletManager.setDetected([metamask, detectMetaMaskSolana(standardWallet)]);
+    await walletManager.connectDetected(metamask);
+
+    assert.deepEqual(await walletManager.companionAddress(), {
+      kind: "address",
+      address: SOL_ADDRESS,
+    });
+    assert.equal(walletManager.connectedWalletId, "metamask");
+    assert.equal(walletManager.wallet?.ecosystem, "evm");
+    // A second read reuses the account the first one was given.
+    assert.deepEqual(await walletManager.companionAddress(), {
+      kind: "address",
+      address: SOL_ADDRESS,
+    });
+    assert.deepEqual(standardWallet.connectCalls, [{ silent: false }]);
+  });
+
+  it("keeps MetaMask connected when its Solana account is refused", async () => {
+    const evm = evmProvider();
+    const metamask = detectedEvm("metamask", evm);
+    walletManager.setDetected([
+      metamask,
+      detectMetaMaskSolana(
+        metaMaskStandardWallet({ refuse: "User rejected the request." })
+      ),
+    ]);
+    await walletManager.connectDetected(metamask);
+
+    assert.deepEqual(await walletManager.switchToCompanion(), {
+      kind: "refused",
+      walletName: "MetaMask (Solana)",
+      message: "User rejected the request.",
+    });
+    assert.deepEqual(await walletManager.companionAddress(), {
+      kind: "refused",
+      walletName: "MetaMask (Solana)",
+      message: "User rejected the request.",
+    });
+    assert.equal(walletManager.status, "connected");
+    assert.equal(walletManager.connectedWalletId, "metamask");
+    assert.equal(walletManager.address, EVM_ADDRESS);
+    assert.equal(evm.listenerCount("accountsChanged"), 1);
   });
 
   it("has no companion for a wallet with no pair", async () => {
