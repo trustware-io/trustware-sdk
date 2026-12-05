@@ -795,6 +795,49 @@ the local widget) found these. The user ruled "just fix them".
   (user ruling 2026-12-04: "the user can enter an evm receive address in
   the ui, dont hide chains"). A first fix that limited the sell picker to
   the connected wallet's chain family was reverted.
+- **A wallet app with an account on both chain families uses both** (user
+  ruling 2026-12-04: "it could just use the sol addr of ur wallet
+  automatically", then the choice "Also use Phantom's EVM account").
+  Phantom is two entries in `WALLETS`, `phantom-solana` and `phantom-evm`,
+  and the widget still holds one connected wallet. `src/wallets/companion.ts`
+  pairs the two. MetaMask is paired the same way, `metamask` with
+  `metamask-solana` (user ruling 2026-12-04: "do the same thing for
+  metamask solana mode"). In swap mode the sell token's chain decides which account
+  is the connected wallet: with Phantom (Solana) connected, picking a sell
+  token on an EVM chain connects Phantom (EVM) in its place
+  (`switchToCompanion`), so the sender, the balances and the
+  signer are all the EVM account. A refused switch leaves the first wallet
+  connected and the CTA reads "Connect Phantom (EVM)". When the buy chain
+  is the other family, the receive-address field is filled with the other
+  account's address (`companionAddress`); the user can still
+  change it. A wallet with no pair (Solflare, Rabby) behaves as before:
+  the receive field is empty, and an unsendable sell token gets the API's
+  `invalid_address` verdict. Deposit mode does not switch accounts yet.
+  Verified on mainnet 2026-12-04: Phantom (Solana) connected, Base ETH
+  sold for SOL from the EVM account (`0xf61d207f…b31c`), SOL delivered to
+  the filled Solana address. And for MetaMask: MetaMask connected, SOL
+  sold for Base USDC from the Solana account (`5Dm9NLWz…3XVq`), USDC
+  delivered to the filled EVM address. MetaMask's Solana account is a
+  Wallet Standard wallet, wrapped by `walletStandardToSolanaProvider`
+  (`src/wallets/solana.ts`), so its signing path is not Phantom's.
+  **None of this is public API** (user ruling 2026-12-04: "make the
+  companion stuf internally"). `switchToCompanion`, `companionAddress` and
+  their result types live in `src/wallets/companion.ts`, which no barrel
+  re-exports, and `walletManager` gains no member. The switch needs the
+  manager's private state, so `manager.ts` exports
+  `replaceConnectedExtensionWallet` for it, and the wallets barrel names
+  what it re-exports from `./manager` instead of `export *`, which is what
+  keeps that function out of `@trustware/sdk/wallet`.
+  `scripts/host-types/wallet-entry.ts` fails the build if a host can reach
+  any of them.
+- **A streamed balance load keeps the selected token until every chain has
+  answered.** Balances arrive chain by chain. `applyWalletTokenState` used
+  to judge the selected token against each partial result, so a token on a
+  chain that had not answered yet was replaced by the largest holding so
+  far, and the next chunk could then restore the token without its chain
+  (Base ETH shown on Polygon with POL's balance). It now replaces a token
+  the wallet doesn't hold only on the `complete` load. The account switch
+  above hits this on every switch, since a token is always selected then.
 - **The API judges a route's addresses, not `buildRoute`** (user ruling
   2026-12-04: "the sdk should not check"). Case 08 (Phantom connected,
   ETH on Base to SOL) sent the Solana address as `fromAddress`.
