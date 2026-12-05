@@ -790,7 +790,21 @@ export function SwapMode({
       slippage,
       vault: selectedVault ?? undefined,
     });
-    if (result) setStage("review");
+    // The sender or the recipient can change while this fetch is out, and
+    // the quote for the new address still waits on the auto-fetch debounce.
+    // The fetched route stays held; only a route for the addresses on the
+    // form now is opened for review.
+    const current = latestFetchParamsRef.current;
+    if (
+      result &&
+      current &&
+      routeIsForAddresses(result.request, {
+        fromAddress: current.walletAddress,
+        toAddress: current.toAddress ?? current.walletAddress,
+      })
+    ) {
+      setStage("review");
+    }
   }, [
     fromToken,
     fromChain,
