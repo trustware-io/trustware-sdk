@@ -53,6 +53,7 @@ import { useSwapRoute } from "./hooks/useSwapRoute";
 import { useSwapExecution } from "./hooks/useSwapExecution";
 import { useCompanionWallet } from "./hooks/useCompanionWallet";
 import { findWalletBalanceRow } from "./walletBalance";
+import { routeIsForAddresses } from "./routeAddresses";
 import { useForex } from "./hooks/useForex";
 import { SwapTokenSelect } from "./components/SwapTokenSelect";
 import { VaultDiscovery } from "./components/VaultDiscovery";
@@ -756,8 +757,18 @@ export function SwapMode({
       return;
     }
 
-    // Route already fresh — navigate immediately
-    if (route.data) {
+    const toAddress = needsDestAddress ? destAddress.trim() : walletAddress;
+
+    // Route already fresh — navigate immediately. A route held for another
+    // sender or recipient is not fresh: its replacement is still waiting on
+    // the auto-fetch debounce, so it is fetched below instead.
+    if (
+      route.built &&
+      routeIsForAddresses(route.built.request, {
+        fromAddress: walletAddress,
+        toAddress,
+      })
+    ) {
       setStage("review");
       return;
     }
@@ -775,7 +786,7 @@ export function SwapMode({
       toChain,
       amount: tokenAmountStr,
       walletAddress,
-      toAddress: needsDestAddress ? destAddress.trim() : walletAddress,
+      toAddress,
       slippage,
       vault: selectedVault ?? undefined,
     });
