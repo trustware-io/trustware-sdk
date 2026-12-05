@@ -805,11 +805,11 @@ the local widget) found these. The user ruled "just fix them".
   metamask solana mode"). In swap mode the sell token's chain decides which account
   is the connected wallet: with Phantom (Solana) connected, picking a sell
   token on an EVM chain connects Phantom (EVM) in its place
-  (`walletManager.switchToCompanion`), so the sender, the balances and the
+  (`switchToCompanion`), so the sender, the balances and the
   signer are all the EVM account. A refused switch leaves the first wallet
   connected and the CTA reads "Connect Phantom (EVM)". When the buy chain
   is the other family, the receive-address field is filled with the other
-  account's address (`walletManager.companionAddress`); the user can still
+  account's address (`companionAddress`); the user can still
   change it. A wallet with no pair (Solflare, Rabby) behaves as before:
   the receive field is empty, and an unsendable sell token gets the API's
   `invalid_address` verdict. Deposit mode does not switch accounts yet.
@@ -820,6 +820,16 @@ the local widget) found these. The user ruled "just fix them".
   delivered to the filled EVM address. MetaMask's Solana account is a
   Wallet Standard wallet, wrapped by `walletStandardToSolanaProvider`
   (`src/wallets/solana.ts`), so its signing path is not Phantom's.
+  **None of this is public API** (user ruling 2026-12-04: "make the
+  companion stuf internally"). `switchToCompanion`, `companionAddress` and
+  their result types live in `src/wallets/companion.ts`, which no barrel
+  re-exports, and `walletManager` gains no member. The switch needs the
+  manager's private state, so `manager.ts` exports
+  `replaceConnectedExtensionWallet` for it, and the wallets barrel names
+  what it re-exports from `./manager` instead of `export *`, which is what
+  keeps that function out of `@trustware/sdk/wallet`.
+  `scripts/host-types/root-entry.ts` fails the build if a host can reach
+  any of them.
 - **A streamed balance load keeps the selected token until every chain has
   answered.** Balances arrive chain by chain. `applyWalletTokenState` used
   to judge the selected token against each partial result, so a token on a
