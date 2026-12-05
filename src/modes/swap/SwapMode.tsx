@@ -1244,8 +1244,10 @@ export function SwapMode({
     selectedVault,
   ]);
 
-  // Keep a ref with the latest fetch params so the timer can refetch without stale closures
-  useEffect(() => {
+  // Keep a ref with the latest fetch params so the timer can refetch without
+  // stale closures. Updated at commit: handleReview reads it when its fetch
+  // comes back, and that must never see the addresses of the render before.
+  useCommitEffect(() => {
     if (
       !canGetQuote ||
       !fromToken ||
