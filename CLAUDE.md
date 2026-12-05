@@ -828,7 +828,7 @@ the local widget) found these. The user ruled "just fix them".
   `replaceConnectedExtensionWallet` for it, and the wallets barrel names
   what it re-exports from `./manager` instead of `export *`, which is what
   keeps that function out of `@trustware/sdk/wallet`.
-  `scripts/host-types/root-entry.ts` fails the build if a host can reach
+  `scripts/host-types/wallet-entry.ts` fails the build if a host can reach
   any of them.
 - **A streamed balance load keeps the selected token until every chain has
   answered.** Balances arrive chain by chain. `applyWalletTokenState` used

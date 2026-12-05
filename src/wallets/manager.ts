@@ -8,8 +8,6 @@ import type {
 } from "../types";
 import type { WagmiBridge } from "./bridges";
 import { SOLANA_MAINNET_CHAIN_KEY } from "../utils/chains";
-import { toWalletInterfaceFromDetected } from "./adapters";
-import { companionOfConnection, type CompanionWallet } from "./companion";
 import { connectDetectedWallet } from "./connect";
 import { useWalletDetection } from "./detect";
 import { IdentityStore, buildWalletIdentityAddress } from "../identity";
@@ -33,20 +31,6 @@ type WalletConnectEcosystem = "evm" | "solana";
 type Status = "idle" | "detecting" | "connecting" | "connected" | "error";
 type ConnectedVia = "extension" | "walletconnect" | "direct" | null;
 type Listener = (s: Status) => void;
-
-/** How a switch to the connected wallet's companion ended. */
-export type CompanionSwitch =
-  | { kind: "switched"; wallet: WalletInterFaceAPI }
-  /** The connected wallet has no companion in this browser. */
-  | { kind: "no_companion" }
-  /** The wallet refused or failed; the first wallet is still connected. */
-  | { kind: "refused"; walletName: string; message: string };
-
-/** The companion's address, read without connecting it in the wallet's place. */
-export type CompanionAddress =
-  | { kind: "address"; address: string }
-  | { kind: "no_companion" }
-  | { kind: "refused"; walletName: string; message: string };
 
 export interface WalletSnapshot {
   status: Status;
@@ -249,7 +233,22 @@ function bindWalletConnectEvents(
   };
 }
 
+// Assigned inside the class, the only place that can reach its private state.
+let replaceConnectedWallet: (
+  manager: WalletManager,
+  target: DetectedWallet,
+  api: WalletInterFaceAPI
+) => Promise<void>;
+
 class WalletManager {
+  static {
+    replaceConnectedWallet = async (manager, target, api) => {
+      manager.clearConnectedState();
+      await manager.adoptExtensionWallet(target, api);
+      manager.emit();
+    };
+  }
+
   private _status: Status = "idle";
   private _connectedVia: ConnectedVia = null;
   private _wallet: WalletInterFaceAPI | null = null;
@@ -386,13 +385,7 @@ class WalletManager {
       });
 
       if (api && !error) {
-        this._wallet = api;
-        this._connectedVia = "extension";
-        this._connectedWalletId = target.meta.id;
-        this.bindExtensionProviderEvents(target);
-        await this.syncIdentityFromWallet(target.meta.id);
-        this._status = "connected";
-        this._error = null;
+        await this.adoptExtensionWallet(target, api);
         return { error: null, api };
       }
 
@@ -407,78 +400,6 @@ class WalletManager {
       this.clearConnectedState();
     } finally {
       this.emit();
-    }
-  }
-
-  /**
-   * The same app's account on the other chain family (Phantom's EVM account
-   * beside its Solana one). Only an extension wallet has one.
-   */
-  get companion(): CompanionWallet | null {
-    return companionOfConnection(this, this._detected);
-  }
-
-  /**
-   * Connect the companion in the connected wallet's place. The companion is
-   * connected first, so a refusal leaves the first wallet connected.
-   */
-  async switchToCompanion(): Promise<CompanionSwitch> {
-    const companion = this.companion;
-    if (!companion) return { kind: "no_companion" };
-    const target = companion.wallet;
-    const walletName = target.meta.name;
-
-    let api: WalletInterFaceAPI;
-    try {
-      const connected = await connectDetectedWallet(target);
-      if (!connected.api) {
-        return {
-          kind: "refused",
-          walletName,
-          message: connected.error ?? `${walletName} did not connect.`,
-        };
-      }
-      api = connected.api;
-    } catch (error) {
-      return {
-        kind: "refused",
-        walletName,
-        message: error instanceof Error ? error.message : String(error),
-      };
-    }
-
-    this.clearConnectedState();
-    this._wallet = api;
-    this._connectedVia = "extension";
-    this._connectedWalletId = target.meta.id;
-    this.bindExtensionProviderEvents(target);
-    await this.syncIdentityFromWallet(target.meta.id);
-    this._status = "connected";
-    this._error = null;
-    this.emit();
-    return { kind: "switched", wallet: api };
-  }
-
-  /**
-   * The companion's address, for a receive address on its chain family. The
-   * connected wallet stays connected. The wallet may ask the user to share
-   * the account.
-   */
-  async companionAddress(): Promise<CompanionAddress> {
-    const companion = this.companion;
-    if (!companion) return { kind: "no_companion" };
-    const walletName = companion.wallet.meta.name;
-    try {
-      const address = await toWalletInterfaceFromDetected(
-        companion.wallet
-      ).getAddress();
-      return { kind: "address", address };
-    } catch (error) {
-      return {
-        kind: "refused",
-        walletName,
-        message: error instanceof Error ? error.message : String(error),
-      };
     }
   }
 
@@ -731,6 +652,19 @@ class WalletManager {
     return this._identity.resolve(chain);
   }
 
+  private async adoptExtensionWallet(
+    target: DetectedWallet,
+    api: WalletInterFaceAPI
+  ) {
+    this._wallet = api;
+    this._connectedVia = "extension";
+    this._connectedWalletId = target.meta.id;
+    this.bindExtensionProviderEvents(target);
+    await this.syncIdentityFromWallet(target.meta.id);
+    this._status = "connected";
+    this._error = null;
+  }
+
   private clearProviderCleanup() {
     this._providerCleanup?.();
     this._providerCleanup = null;
@@ -853,6 +787,19 @@ class WalletManager {
 }
 
 export const walletManager = new WalletManager();
+
+/**
+ * Puts an extension wallet that has already connected in the connected
+ * wallet's place, in one step: listeners see "connected" once, and never a
+ * moment with no wallet. Not public API. The wallets barrel does not
+ * re-export it, and `connectDetected` is how a host connects a wallet.
+ */
+export function replaceConnectedExtensionWallet(
+  target: DetectedWallet,
+  api: WalletInterFaceAPI
+): Promise<void> {
+  return replaceConnectedWallet(walletManager, target, api);
+}
 
 export function useWireDetectionIntoManager() {
   const { detected } = useWalletDetection();

@@ -1,4 +1,11 @@
-import type { DetectedWallet, WalletId } from "../types";
+import type { DetectedWallet, WalletId, WalletInterFaceAPI } from "../types";
+import { toWalletInterfaceFromDetected } from "./adapters";
+import { connectDetectedWallet } from "./connect";
+import { replaceConnectedExtensionWallet, walletManager } from "./manager";
+
+// Nothing in this module is public API: no barrel re-exports it, and
+// `walletManager` has no companion member (CLAUDE.md, "A wallet app with an
+// account on both chain families uses both").
 
 /**
  * Wallet apps that hold an account on both chain families. Each is two
@@ -93,4 +100,79 @@ export function companionRole(params: {
     return "receives";
   }
   return "unused";
+}
+
+/** How a switch to the connected wallet's companion ended. */
+export type CompanionSwitch =
+  | { kind: "switched"; wallet: WalletInterFaceAPI }
+  /** The connected wallet has no companion in this browser. */
+  | { kind: "no_companion" }
+  /** The wallet refused or failed; the first wallet is still connected. */
+  | { kind: "refused"; walletName: string; message: string };
+
+/** The companion's address, read without connecting it in the wallet's place. */
+export type CompanionAddress =
+  | { kind: "address"; address: string }
+  | { kind: "no_companion" }
+  | { kind: "refused"; walletName: string; message: string };
+
+/** The connected wallet's companion. Only an extension wallet has one. */
+export function connectedCompanion(): CompanionWallet | null {
+  return companionOfConnection(walletManager, walletManager.detected);
+}
+
+/**
+ * Connect the companion in the connected wallet's place. The companion is
+ * connected first, so a refusal leaves the first wallet connected.
+ */
+export async function switchToCompanion(): Promise<CompanionSwitch> {
+  const companion = connectedCompanion();
+  if (!companion) return { kind: "no_companion" };
+  const target = companion.wallet;
+  const walletName = target.meta.name;
+
+  let api: WalletInterFaceAPI;
+  try {
+    const connected = await connectDetectedWallet(target);
+    if (!connected.api) {
+      return {
+        kind: "refused",
+        walletName,
+        message: connected.error ?? `${walletName} did not connect.`,
+      };
+    }
+    api = connected.api;
+  } catch (error) {
+    return {
+      kind: "refused",
+      walletName,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  await replaceConnectedExtensionWallet(target, api);
+  return { kind: "switched", wallet: api };
+}
+
+/**
+ * The companion's address, for a receive address on its chain family. The
+ * connected wallet stays connected. The wallet may ask the user to share
+ * the account.
+ */
+export async function companionAddress(): Promise<CompanionAddress> {
+  const companion = connectedCompanion();
+  if (!companion) return { kind: "no_companion" };
+  const walletName = companion.wallet.meta.name;
+  try {
+    const address = await toWalletInterfaceFromDetected(
+      companion.wallet
+    ).getAddress();
+    return { kind: "address", address };
+  } catch (error) {
+    return {
+      kind: "refused",
+      walletName,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
 }

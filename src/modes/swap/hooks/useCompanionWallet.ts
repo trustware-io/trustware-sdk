@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSyncExternalStore } from "react";
-import { companionOfConnection, companionRole } from "src/wallets/companion";
-import { walletManager, type CompanionSwitch } from "src/wallets/manager";
+import {
+  companionAddress,
+  companionOfConnection,
+  companionRole,
+  switchToCompanion,
+  type CompanionSwitch,
+} from "src/wallets/companion";
+import { walletManager } from "src/wallets/manager";
 
 /** Where the switch to the companion that must send stands. */
 export type CompanionSender =
@@ -65,7 +71,7 @@ export function useCompanionWallet(params: {
     if (settled?.key === switchKey) return;
     if (switchInFlight.current === switchKey) return;
     switchInFlight.current = switchKey;
-    void walletManager.switchToCompanion().then((result) => {
+    void switchToCompanion().then((result) => {
       switchInFlight.current = null;
       setSettled({ key: switchKey, result });
     });
@@ -83,7 +89,7 @@ export function useCompanionWallet(params: {
   useEffect(() => {
     if (!receiveKey) return;
     let cancelled = false;
-    void walletManager.companionAddress().then((result) => {
+    void companionAddress().then((result) => {
       if (cancelled) return;
       switch (result.kind) {
         case "address":

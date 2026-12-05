@@ -2,8 +2,11 @@ import { strict as assert } from "node:assert";
 import { afterEach, describe, it } from "node:test";
 import type { DetectedWallet, WalletId } from "src/types";
 import {
+  companionAddress,
   companionRole,
+  connectedCompanion,
   findCompanionWallet,
+  switchToCompanion,
   type CompanionFamily,
   type CompanionRole,
 } from "src/wallets/companion";
@@ -440,7 +443,7 @@ describe("walletManager and a companion wallet", () => {
       statuses.push(status)
     );
 
-    const result = await walletManager.switchToCompanion();
+    const result = await switchToCompanion();
     unsubscribe();
 
     assert.equal(result.kind, "switched");
@@ -458,11 +461,11 @@ describe("walletManager and a companion wallet", () => {
 
   it("offers the first account as the companion after the switch", async () => {
     await connectPhantomSolana(evmProvider());
-    await walletManager.switchToCompanion();
+    await switchToCompanion();
 
-    assert.equal(walletManager.companion?.wallet.meta.id, "phantom-solana");
-    assert.equal(walletManager.companion?.family, "solana");
-    assert.deepEqual(await walletManager.companionAddress(), {
+    assert.equal(connectedCompanion()?.wallet.meta.id, "phantom-solana");
+    assert.equal(connectedCompanion()?.family, "solana");
+    assert.deepEqual(await companionAddress(), {
       kind: "address",
       address: SOL_ADDRESS,
     });
@@ -478,7 +481,7 @@ describe("walletManager and a companion wallet", () => {
       statuses.push(status)
     );
 
-    const result = await walletManager.switchToCompanion();
+    const result = await switchToCompanion();
     unsubscribe();
 
     assert.deepEqual(result, {
@@ -501,7 +504,7 @@ describe("walletManager and a companion wallet", () => {
     const evm = evmProvider();
     await connectPhantomSolana(evm);
 
-    assert.deepEqual(await walletManager.companionAddress(), {
+    assert.deepEqual(await companionAddress(), {
       kind: "address",
       address: EVM_ADDRESS,
     });
@@ -515,7 +518,7 @@ describe("walletManager and a companion wallet", () => {
       evmProvider({ refuse: "User rejected the request." })
     );
 
-    assert.deepEqual(await walletManager.companionAddress(), {
+    assert.deepEqual(await companionAddress(), {
       kind: "refused",
       walletName: "Phantom (EVM)",
       message: "User rejected the request.",
@@ -534,9 +537,9 @@ describe("walletManager and a companion wallet", () => {
     ]);
     await walletManager.connectDetected(metamask);
     assert.equal(walletManager.connectedWalletId, "metamask");
-    assert.equal(walletManager.companion?.wallet.meta.id, "metamask-solana");
+    assert.equal(connectedCompanion()?.wallet.meta.id, "metamask-solana");
 
-    const result = await walletManager.switchToCompanion();
+    const result = await switchToCompanion();
 
     assert.equal(result.kind, "switched");
     assert.equal(walletManager.status, "connected");
@@ -546,7 +549,7 @@ describe("walletManager and a companion wallet", () => {
     assert.equal(walletManager.address, SOL_ADDRESS);
     assert.deepEqual(standardWallet.connectCalls, [{ silent: false }]);
     assert.equal(evm.listenerCount("accountsChanged"), 0);
-    assert.equal(walletManager.companion?.wallet, metamask);
+    assert.equal(connectedCompanion()?.wallet, metamask);
   });
 
   it("connects MetaMask in place of MetaMask (Solana)", async () => {
@@ -560,7 +563,7 @@ describe("walletManager and a companion wallet", () => {
     await walletManager.connectDetected(metamaskSolana);
     assert.equal(walletManager.connectedWalletId, "metamask-solana");
 
-    const result = await walletManager.switchToCompanion();
+    const result = await switchToCompanion();
 
     assert.equal(result.kind, "switched");
     assert.equal(walletManager.connectedWalletId, "metamask");
@@ -575,14 +578,14 @@ describe("walletManager and a companion wallet", () => {
     walletManager.setDetected([metamask, detectMetaMaskSolana(standardWallet)]);
     await walletManager.connectDetected(metamask);
 
-    assert.deepEqual(await walletManager.companionAddress(), {
+    assert.deepEqual(await companionAddress(), {
       kind: "address",
       address: SOL_ADDRESS,
     });
     assert.equal(walletManager.connectedWalletId, "metamask");
     assert.equal(walletManager.wallet?.ecosystem, "evm");
     // A second read reuses the account the first one was given.
-    assert.deepEqual(await walletManager.companionAddress(), {
+    assert.deepEqual(await companionAddress(), {
       kind: "address",
       address: SOL_ADDRESS,
     });
@@ -600,12 +603,12 @@ describe("walletManager and a companion wallet", () => {
     ]);
     await walletManager.connectDetected(metamask);
 
-    assert.deepEqual(await walletManager.switchToCompanion(), {
+    assert.deepEqual(await switchToCompanion(), {
       kind: "refused",
       walletName: "MetaMask (Solana)",
       message: "User rejected the request.",
     });
-    assert.deepEqual(await walletManager.companionAddress(), {
+    assert.deepEqual(await companionAddress(), {
       kind: "refused",
       walletName: "MetaMask (Solana)",
       message: "User rejected the request.",
@@ -624,11 +627,11 @@ describe("walletManager and a companion wallet", () => {
     ]);
     await walletManager.connectDetected(solflare);
 
-    assert.equal(walletManager.companion, null);
-    assert.deepEqual(await walletManager.switchToCompanion(), {
+    assert.equal(connectedCompanion(), null);
+    assert.deepEqual(await switchToCompanion(), {
       kind: "no_companion",
     });
-    assert.deepEqual(await walletManager.companionAddress(), {
+    assert.deepEqual(await companionAddress(), {
       kind: "no_companion",
     });
     assert.equal(walletManager.connectedWalletId, "solflare");
@@ -648,10 +651,25 @@ describe("walletManager and a companion wallet", () => {
       request: async () => null,
     });
 
-    assert.equal(walletManager.companion, null);
-    assert.deepEqual(await walletManager.switchToCompanion(), {
+    assert.equal(connectedCompanion(), null);
+    assert.deepEqual(await switchToCompanion(), {
       kind: "no_companion",
     });
+  });
+
+  it("adds no companion member to the public walletManager", () => {
+    const members = new Set<string>();
+    for (
+      let holder: object | null = walletManager;
+      holder && holder !== Object.prototype;
+      holder = Object.getPrototypeOf(holder)
+    ) {
+      for (const name of Object.getOwnPropertyNames(holder)) members.add(name);
+    }
+    assert.deepEqual(
+      [...members].filter((name) => /companion/i.test(name)),
+      []
+    );
   });
 
   it("has no companion while nothing is connected", async () => {
@@ -660,8 +678,8 @@ describe("walletManager and a companion wallet", () => {
       detectedEvm("phantom-evm", evmProvider()),
     ]);
 
-    assert.equal(walletManager.companion, null);
-    assert.deepEqual(await walletManager.companionAddress(), {
+    assert.equal(connectedCompanion(), null);
+    assert.deepEqual(await companionAddress(), {
       kind: "no_companion",
     });
   });
