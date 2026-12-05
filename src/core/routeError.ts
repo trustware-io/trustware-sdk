@@ -220,6 +220,9 @@ export function routeErrorFromResponse(
   });
 }
 
+/** The request field a `rejected` outcome refused. */
+export type RejectedAddressField = "fromAddress" | "toAddress";
+
 /** What a caller needs to explain a failed route, however the error reached us. */
 export type RouteErrorFacts = {
   /** Distinct provider codes, deduplicated. */
@@ -233,6 +236,12 @@ export type RouteErrorFacts = {
    * the pair may route fine and no provider failed, the request is wrong.
    */
   rejected: boolean;
+  /**
+   * Which of the caller's addresses was rejected, when a provider's message
+   * says so. The sender's outranks the recipient's: the API checks it first.
+   * Null when nothing was rejected or no message names the field.
+   */
+  rejectedField: RejectedAddressField | null;
   /**
    * The smallest amount a provider said it would accept, when one said so.
    * Both spellings are covered: Squid's own "Minimum swap amount for this route
@@ -270,6 +279,7 @@ export function parseRouteError(raw: unknown): RouteErrorFacts | null {
       allDeclined:
         !rejected && raw.providers.every((p) => p.outcome !== "failed"),
       rejected,
+      rejectedField: rejectedAddressField(raw.providers),
       minimum: firstMinimum(raw.providers.map((p) => p.message)),
     };
   }
@@ -301,6 +311,7 @@ export function parseRouteError(raw: unknown): RouteErrorFacts | null {
     providers: [],
     allDeclined: !codes.some((code) => failureCodes.includes(code)),
     rejected: false,
+    rejectedField: null,
     minimum: firstMinimum([text]),
   };
 }
@@ -346,6 +357,22 @@ function summaryCodes(lowerText: string): string[] {
  * ("Minimum swap amount for this route is 20.0 USDC") and the backend's
  * pre-flight one ("requires at least $20.00 USD for this Solana route").
  */
+// The API names the refused field only in the outcome's message, as
+// `provider "<name>" rejected fromAddress: <why>` (iluvatar
+// engine/capabilities.go, validateAddressField). There is no field for it.
+const REJECTED_FIELD = /^provider "[^"]*" rejected (fromAddress|toAddress): /;
+
+function rejectedAddressField(
+  providers: readonly RouteProviderOutcome[]
+): RejectedAddressField | null {
+  const fields = providers
+    .filter((p) => p.outcome === "rejected")
+    .map((p) => REJECTED_FIELD.exec(p.message)?.[1]);
+  if (fields.includes("fromAddress")) return "fromAddress";
+  if (fields.includes("toAddress")) return "toAddress";
+  return null;
+}
+
 function firstMinimum(
   messages: readonly string[]
 ): { amount: string; symbol: string } | undefined {

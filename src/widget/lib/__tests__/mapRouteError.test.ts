@@ -97,6 +97,80 @@ describe("mapError on a routing verdict", () => {
     assert.match(mapped.message, /check the address/i);
   });
 
+  it("says the recipient is invalid when the API rejected toAddress", () => {
+    assert.deepEqual(mapError(rejected("squid", "lifi")), {
+      category: "invalid_address",
+      title: "Invalid Address",
+      message:
+        "The recipient address is not valid for the selected network. Check the address and try again.",
+    });
+  });
+
+  it("says the wallet can't send from the network when the API rejected fromAddress", () => {
+    // Phantom connected, ETH on Base to SOL (2026-12-04): the recipient was
+    // fine, the Solana sender on Base was not.
+    const err = routeErrorFromResponse(
+      400,
+      {
+        error: "request rejected: invalid address",
+        code: "invalid_address",
+        providers: [
+          {
+            name: "relay",
+            outcome: "rejected",
+            code: "invalid_address",
+            message:
+              'provider "relay" rejected fromAddress: invalid EVM address format',
+          },
+          {
+            name: "uniswap",
+            outcome: "declined",
+            code: "chain_unsupported",
+            message:
+              'provider "uniswap" does not support toChain "solana-mainnet-beta" (solana)',
+          },
+        ],
+      },
+      "Failed to build route"
+    );
+    const expected = {
+      category: "invalid_address",
+      title: "Wallet Can't Send From This Network",
+      message:
+        "Your connected wallet can't send from the network of the token you picked. Connect a wallet for that network, or pick a token on your wallet's network.",
+    };
+    assert.deepEqual(mapError(err), expected);
+    // The widget stores the message and maps it again when it renders.
+    assert.deepEqual(mapError(mapError(err).message), expected);
+  });
+
+  it("blames neither address when the rejection names none", () => {
+    const expected = {
+      category: "invalid_address",
+      title: "Invalid Address",
+      message:
+        "An address in this request is not valid for its network. Check the addresses and try again.",
+    };
+    const err = routeErrorFromResponse(
+      400,
+      {
+        error: "request rejected: invalid address",
+        code: "invalid_address",
+        providers: [
+          {
+            name: "lifi",
+            outcome: "rejected",
+            code: "invalid_address",
+            message: "",
+          },
+        ],
+      },
+      "Failed to build route"
+    );
+    assert.deepEqual(mapError(err), expected);
+    assert.deepEqual(mapError("request rejected: invalid address"), expected);
+  });
+
   it("keeps the rejection verdict next to a decline", () => {
     const err = routeErrorFromResponse(
       400,

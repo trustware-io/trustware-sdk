@@ -39,6 +39,42 @@ function expiredBeforeInclusion(signature: string, blockhash: string): string {
   );
 }
 
+function notSent(signature: string, reason: string): string {
+  return `Solana transaction ${signature} was not sent: ${reason}.`;
+}
+
+function failedOnChain(signature: string, err: unknown): string {
+  return `Solana transaction ${signature} failed on chain: ${JSON.stringify(err)}.`;
+}
+
+/**
+ * How a Solana send ended badly, read back from the error message the
+ * loop threw. The widget keeps errors as message strings, so this is the
+ * one reader of the three messages built above.
+ */
+export type SolanaSendFailure =
+  | { kind: "not_sent"; reason: string }
+  | { kind: "failed_on_chain"; err: string }
+  | { kind: "expired_before_inclusion" };
+
+const NOT_SENT = /^Solana transaction \S+ was not sent: ([\s\S]*)\.$/;
+const FAILED_ON_CHAIN = /^Solana transaction \S+ failed on chain: ([\s\S]*)\.$/;
+const EXPIRED_BEFORE_INCLUSION =
+  /^Solana transaction \S+ expired before inclusion: /;
+
+export function parseSolanaSendFailure(
+  message: string
+): SolanaSendFailure | null {
+  const notSentMatch = NOT_SENT.exec(message);
+  if (notSentMatch) return { kind: "not_sent", reason: notSentMatch[1] };
+  const failedMatch = FAILED_ON_CHAIN.exec(message);
+  if (failedMatch) return { kind: "failed_on_chain", err: failedMatch[1] };
+  if (EXPIRED_BEFORE_INCLUSION.test(message)) {
+    return { kind: "expired_before_inclusion" };
+  }
+  return null;
+}
+
 /**
  * The signed transaction's blockhash expired before the first send, so
  * nothing was sent: signing took too long. The core send step catches this
@@ -121,9 +157,7 @@ function unknownOutcome(signature: string, err: unknown): OutcomeUnknownError {
 }
 
 function landedWithError(signature: string, status: SolanaTxStatus): Error {
-  return new Error(
-    `Solana transaction ${signature} failed on chain: ${JSON.stringify(status.err)}.`
-  );
+  return new Error(failedOnChain(signature, status.err));
 }
 
 /**
@@ -165,9 +199,7 @@ export async function broadcastUntilSettled(
       );
     }
     if (!hasSDKRPCCode(err, SDK_RPC_CODES.ALREADY_PROCESSED)) {
-      throw new Error(
-        `Solana transaction ${signature} was not sent: ${describeRpcError(err)}.`
-      );
+      throw new Error(notSent(signature, describeRpcError(err)));
     }
   }
 

@@ -20,7 +20,6 @@ import type {
   VaultDepositRequest,
 } from "../types";
 import { TrustwareConfigStore } from "src/config/store";
-import { validateRouteAddresses } from "../validation/address";
 import {
   isNativeTokenAddress,
   NATIVE_SOLANA,
@@ -256,17 +255,9 @@ export async function buildRoute(
   body: BuildRouteBody,
   signal?: AbortSignal
 ): Promise<BuildRouteResult> {
-  const addressValidation = validateRouteAddresses({
-    fromChain: body.fromChain,
-    toChain: body.toChain,
-    fromAddress: body.fromAddress,
-    toAddress: body.toAddress,
-    refundAddress: body.refundAddress,
-    direction: body.direction,
-  });
-  if (!addressValidation.isValid) {
-    throw new Error(addressValidation.error || "Invalid route addresses.");
-  }
+  // No address is checked here. The API judges fromAddress and toAddress on
+  // their chains and answers a 400 `invalid_address` naming the one it
+  // refused.
   assertValidPostHook(body.hooks);
   assertValidVaultRequest(body);
 

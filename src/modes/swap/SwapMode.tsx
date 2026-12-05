@@ -124,7 +124,6 @@ function validateDestAddress(address: string, chainType: string): boolean {
   if (t === "evm") return /^0x[0-9a-fA-F]{40}$/.test(a);
   if (t === "solana") return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a);
   if (t === "cosmos") return /^[a-z]+1[a-z0-9]{38,58}$/.test(a);
-  if (t === "bitcoin") return /^(1|3|bc1)[a-zA-Z0-9]{24,90}$/.test(a);
   if (t === "sui") return /^0x[0-9a-fA-F]{64}$/.test(a);
   return a.length > 0;
 }

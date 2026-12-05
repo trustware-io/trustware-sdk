@@ -786,6 +786,71 @@ one yet.
   It travels through `SolanaWalletInterface.sendSerializedTransaction`'s
   `options.routeIntentId`.
 
+### Burner-wallet findings (2026-12-04)
+
+Real-wallet runs of every route type on mainnet (a burner wallet driving
+the local widget) found these. The user ruled "just fix them".
+
+- **Swap mode's pickers list every chain, whatever wallet is connected**
+  (user ruling 2026-12-04: "the user can enter an evm receive address in
+  the ui, dont hide chains"). A first fix that limited the sell picker to
+  the connected wallet's chain family was reverted.
+- **The API judges a route's addresses, not `buildRoute`** (user ruling
+  2026-12-04: "the sdk should not check"). Case 08 (Phantom connected,
+  ETH on Base to SOL) sent the Solana address as `fromAddress`.
+  `buildRoute` ran `validateRouteAddresses` before any request (added in
+  63f9a8d, 2026-03-20) and threw "From address: EVM addresses must be
+  0x-prefixed 20-byte hex strings.", which mapError showed as "An
+  unexpected error occurred". The API refuses the same request with a 400
+  `invalid_address` and one `rejected` outcome per provider, so the
+  pre-check is gone and that verdict is the one shown.
+  `validateRouteAddresses` stays exported for hosts. `buildRoute` checks
+  no address at all.
+- **The SDK validates no Bitcoin addresses** (user ruling 2026-12-04: "we
+  dont validate btc addresses, so remove btc related code").
+  `validateBtcAddress`, the BTC deposit refund-address rule (in
+  `buildRoute` and `validateRouteAddresses`) and the swap receive field's
+  Bitcoin pattern are deleted. A Bitcoin chain gets the verdict of any
+  chain type the SDK has no validator for: `validateAddressForChain`
+  answers "Unsupported or unknown chain type." `refundAddress` is still
+  sent to the API as given. `validateBtcAddress` was exported from the
+  package root and `validateRouteAddresses` took a `refundAddress`, so
+  both removals are breaking changes. The widget already hid Bitcoin
+  chains (`useChains`); the rest of the Bitcoin code (the WalletConnect
+  network, the hidden wallet tab, the chain-type alias) is not address
+  validation and stays.
+- **The error names the address the API refused.** The outcome's message
+  is `provider "<name>" rejected fromAddress: ...` or `... rejected
+  toAddress: ...` (quicklinks_v1 `engine/capabilities.go`,
+  `validateAddressField`), the only place the field is named.
+  `parseRouteError` reads it into `rejectedField`, as it already reads a
+  minimum out of a provider message. mapError says the connected wallet
+  can't send from that network for `fromAddress`, the recipient is invalid
+  for `toAddress`, and names neither when no message says which. A wallet
+  that can't send from the sell chain is still pickable; that product gap
+  is open.
+- **Tracking waits longer once the backend holds the transaction.** A
+  Polygon to Base deposit finished in about 7.5 min, but the widget showed
+  "Request Timed Out" at 5 min while the backend reported `bridging`.
+  `TRACKING_TIMEOUT_MS` (5 min) still bounds tracking while the backend
+  has no record of the send. Once the backend holds it (the receipt was
+  recorded, or a status read shows `submitted` or `bridging`), tracking
+  runs to `RECORDED_TRACKING_TIMEOUT_MS` (60 min) from the start. 60 min covers slow bridges (Ethereum finality,
+  canonical L2 bridges) with room to spare, and still ends.
+- **Solana send failures say what happened.** The send loop's three
+  failures ("was not sent", "failed on chain", "expired before
+  inclusion") fell through mapError to "Something Went Wrong", and
+  deposit's `mapTransactionError` read "on chain" as a wrong network.
+  `parseSolanaSendFailure` (`src/wallets/solanaBroadcast.ts`) is the one
+  reader of those messages; mapError maps them before its substring rules
+  (a base58 signature can spell "rpc"), and both pre-mappers pass them
+  through whole. A preflight refusal for `insufficient lamports` reads
+  "Not Enough SOL".
+- **The token in config examples is an address.** `toToken: "USDC"` as a
+  symbol got "No Route Found" on 2026-12-04; the address routed. The
+  examples below also pass `apiKey` inside `config`, the only place
+  `TrustwareProvider` reads it.
+
 ### Other Subsystems
 
 - `src/modes/swap/` — swap mode, selected with top-level `mode: "swap"` (the older `features.swapMode: true` is deprecated but still honored as equivalent): `SwapMode.tsx`, `currency.ts`, hooks (`useSwapRoute`, `useSwapExecution`, `useForex`), components.
@@ -962,11 +1027,11 @@ import { TrustwareProvider } from "@trustware/sdk";
 function App() {
   return (
     <TrustwareProvider
-      apiKey="your-api-key"
       config={{
+        apiKey: "your-api-key",
         routes: {
           toChain: 8453, // Base chain ID
-          toToken: "USDC",
+          toToken: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", // USDC on Base
           toAddress: "0x...", // Destination wallet
         },
       }}
@@ -1008,11 +1073,11 @@ function Providers({ children }) {
       <QueryClientProvider client={queryClient}>
         <RainbowKitProvider>
           <TrustwareProvider
-            apiKey={process.env.NEXT_PUBLIC_TRUSTWARE_API_KEY}
             config={{
+              apiKey: process.env.NEXT_PUBLIC_TRUSTWARE_API_KEY!,
               routes: {
                 toChain: 8453,
-                toToken: "USDC",
+                toToken: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", // USDC on Base
                 toAddress: "0x...",
               },
             }}

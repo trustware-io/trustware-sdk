@@ -4,6 +4,7 @@ import {
   deliverReceipt,
   runIntentTracking,
   trackIntent,
+  RECORDED_TRACKING_TIMEOUT_MS,
   TRACKING_TIMEOUT_MS,
   type IntentTrackingOutcome,
   type ReceiptDeliveryOutcome,
@@ -191,15 +192,26 @@ function virtualClock(): VirtualClock {
         const due = timers.shift()!;
         // Tracking promises to end by its deadline; past it, fail rather
         // than spin through virtual time forever.
-        if (due.at > TRACKING_TIMEOUT_MS + 60_000) {
+        if (due.at > RECORDED_TRACKING_TIMEOUT_MS + 60_000) {
           throw new Error(
-            `tracking still running at t=${due.at}, past its ${TRACKING_TIMEOUT_MS}ms deadline`
+            `tracking still running at t=${due.at}, past its ${RECORDED_TRACKING_TIMEOUT_MS}ms deadline`
           );
         }
         now = due.at;
         due.fire();
       }
     },
+  };
+}
+
+/** A clock whose 5 min deadline timer fires `lateByMs` late, as a
+ *  throttled browser timer can. Every other timer is on time. */
+function clockWithLateDeadlineTimer(lateByMs: number): VirtualClock {
+  const clock = virtualClock();
+  return {
+    ...clock,
+    sleep: (ms, signal) =>
+      clock.sleep(ms === TRACKING_TIMEOUT_MS ? ms + lateByMs : ms, signal),
   };
 }
 
@@ -247,9 +259,9 @@ const RECORDED: ScriptedDelivery = { outcome: { kind: "recorded" }, atMs: 0 };
 async function track(
   status: Reply[],
   delivery: ScriptedDelivery,
-  options: { signal?: AbortSignal } = {}
+  options: { signal?: AbortSignal; clock?: VirtualClock } = {}
 ) {
-  const clock = virtualClock();
+  const clock = options.clock ?? virtualClock();
   const backend = installBackend(clock, { receipt: [accepted], status });
   const updates: string[] = [];
   const outcome: IntentTrackingOutcome = await clock.drive(
@@ -327,10 +339,10 @@ describe("trackIntent: statuses", () => {
     const run = await track([withStatus("refunding")], RECORDED);
 
     assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
-    assert.equal(run.settledAt, TRACKING_TIMEOUT_MS);
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS);
     assert.deepEqual(
       statusTimes(run.calls),
-      pollTimesUntil(TRACKING_TIMEOUT_MS)
+      pollTimesUntil(RECORDED_TRACKING_TIMEOUT_MS)
     );
     assert.ok(run.updates.every((status) => status === "refunding"));
   });
@@ -339,6 +351,7 @@ describe("trackIntent: statuses", () => {
     const run = await track([withStatus("refunding")], "never");
 
     assert.deepEqual(run.outcome, { kind: "timed_out", recorded: false });
+    assert.equal(run.settledAt, TRACKING_TIMEOUT_MS);
   });
 
   it("switches from fast to slow polling after ten polls", async () => {
@@ -459,6 +472,7 @@ describe("trackIntent: how delivery ended", () => {
     });
 
     assert.deepEqual(run.outcome, { kind: "timed_out", recorded: false });
+    assert.equal(run.settledAt, TRACKING_TIMEOUT_MS);
   });
 
   it("counts a non-pending status as recorded even when the delivery was lost", async () => {
@@ -468,6 +482,7 @@ describe("trackIntent: how delivery ended", () => {
     });
 
     assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS);
   });
 });
 
@@ -476,13 +491,76 @@ describe("trackIntent: deadline and cancellation", () => {
     const run = await track([withStatus("submitted")], RECORDED);
 
     assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS);
+  });
+
+  it("follows a recorded bridge past the unrecorded deadline to success", async () => {
+    // The 2026-12-04 deposit: bridging for about 7.5 min, then success.
+    const bridgingPolls = pollTimesUntil(450_000).length;
+    const run = await track(
+      [
+        ...Array.from({ length: bridgingPolls }, () => withStatus("bridging")),
+        withStatus("success"),
+      ],
+      "never"
+    );
+
+    assert.equal(run.outcome.kind, "success");
+    assert.equal(run.settledAt, pollTimesUntil(450_001).at(-1));
+    assert.ok(run.settledAt > TRACKING_TIMEOUT_MS);
+  });
+
+  it("times out at the unrecorded deadline when only the delivery records late", async () => {
+    // Recorded after the 5 min deadline has passed counts for nothing.
+    const run = await track([pending], {
+      outcome: { kind: "recorded" },
+      atMs: TRACKING_TIMEOUT_MS + 1,
+    });
+
+    assert.deepEqual(run.outcome, { kind: "timed_out", recorded: false });
     assert.equal(run.settledAt, TRACKING_TIMEOUT_MS);
+  });
+
+  it("runs to the recorded deadline when the delivery records just before 5 min", async () => {
+    const run = await track([pending], {
+      outcome: { kind: "recorded" },
+      atMs: TRACKING_TIMEOUT_MS - 1,
+    });
+
+    assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS);
+  });
+
+  it("measures the recorded deadline from the start when the 5 min timer fires late", async () => {
+    const run = await track([withStatus("bridging")], RECORDED, {
+      clock: clockWithLateDeadlineTimer(5 * 60_000),
+    });
+
+    assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS);
+  });
+
+  it("times out at once when the 5 min timer fires after the recorded deadline", async () => {
+    const lateByMs = RECORDED_TRACKING_TIMEOUT_MS - TRACKING_TIMEOUT_MS + 1;
+    const run = await track([withStatus("bridging")], RECORDED, {
+      clock: clockWithLateDeadlineTimer(lateByMs),
+    });
+
+    assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS + 1);
   });
 
   it("times out on schedule when a request hangs", async () => {
     const run = await track(["hang"], RECORDED);
 
     assert.deepEqual(run.outcome, { kind: "timed_out", recorded: true });
+    assert.equal(run.settledAt, RECORDED_TRACKING_TIMEOUT_MS);
+  });
+
+  it("times out at the unrecorded deadline when a request hangs before anything is recorded", async () => {
+    const run = await track(["hang"], "never");
+
+    assert.deepEqual(run.outcome, { kind: "timed_out", recorded: false });
     assert.equal(run.settledAt, TRACKING_TIMEOUT_MS);
   });
 
@@ -1127,7 +1205,7 @@ describe("trackIntent properties", () => {
       const settledAt = clock.now();
       const callsAtSettle = answered.length;
 
-      assert.ok(settledAt <= TRACKING_TIMEOUT_MS, context);
+      assert.ok(settledAt <= RECORDED_TRACKING_TIMEOUT_MS, context);
       // Tracking never posts the receipt: the send step's delivery does.
       assert.deepEqual(receiptTimes(backend.calls), [], context);
 
@@ -1157,7 +1235,15 @@ describe("trackIntent properties", () => {
           );
           break;
         case "timed_out":
-          assert.equal(settledAt, TRACKING_TIMEOUT_MS, context);
+          // The backend held the transaction by the first deadline exactly
+          // when tracking ran on to the second.
+          assert.equal(
+            settledAt,
+            outcome.recorded
+              ? RECORDED_TRACKING_TIMEOUT_MS
+              : TRACKING_TIMEOUT_MS,
+            context
+          );
           // Recorded exactly when the delivery recorded it, or a status
           // said the backend holds a transaction. An unknown status says
           // nothing.
