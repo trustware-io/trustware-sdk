@@ -786,6 +786,47 @@ one yet.
   It travels through `SolanaWalletInterface.sendSerializedTransaction`'s
   `options.routeIntentId`.
 
+### Sponsored user operations use the bundler's suggested fees (2026-12-04)
+
+Every attempt of the send loop in `src/smart-account/send.ts` that doesn't
+follow a fee rejection is priced by `fetchSuggestedUserOperationFees`
+(`src/smart-account/fee-utils.ts`): `suggested.maxFeePerGas` and
+`suggested.maxPriorityFeePerGas` from `rundler_getUserOperationGasPrice`,
+used as they are.
+
+Why: the code used to read `fast` / `standard` / `slow` from that answer.
+Alchemy's answer has none of those keys, and its docs name only
+`suggested`. So the read returned `undefined` every time, without a word,
+and Account Kit's own estimate priced the operation. On Base that estimate
+is the base fee plus 20% plus the priority fee, below the bundler's minimum
+(base fee plus 27%, priority fee plus 25%, per Alchemy's bundler FAQ). On
+staging on 2026-12-04 an operation at 7,000,000 / 1,000,000 wei was
+accepted and sat unbundled. That the fee floor is why is inferred, not
+read from a bundler record. `sendUserOperationFees.test.ts` reproduces
+those exact fees from the same base fee.
+
+- **No multiplier.** Rundler builds `suggested` from the base fee it
+  requires plus 50% and the priority fee it requires plus 30%
+  (rundler `docs/architecture/rpc.md`; the captured Base answer matches:
+  5,000,000 x 1.27 x 1.5 + 1,000,000 x 1.3 = 10,825,000). The old `* 2n`
+  was never applied, because its branch never matched.
+- **The answer is parsed strictly.** Anything but an object with a
+  `suggested` object holding two JSON-RPC hex quantities throws
+  `ResponseShapeError` with source `rundler_getUserOperationGasPrice`.
+- **A failed call fails the send, with nothing sent.** This was chosen in
+  the fix and reported for review; it is not a user ruling. There is no
+  price to fall back to: Account Kit's estimate is the one known to
+  underprice. Transient failures are already retried below this call, by
+  viem's transport (3 retries) and `withRateLimitRetry`. Both widgets
+  already handle a sponsored send that throws before the bundler accepted
+  anything: swap mode sends from the wallet instead, and deposit mode
+  shows the error and uses the wallet on the next try.
+- The retry path is unchanged: 112% of the bundler-reported fees on
+  `-32602 replacement underpriced`, 101% on `-32000 precheck failed`.
+- Not verified: that Alchemy answers this method on every chain the
+  sponsored path runs on. A chain where it doesn't now fails the sponsored
+  send, naming the method, instead of sending underpriced.
+
 ### Burner-wallet findings (2026-12-04)
 
 Real-wallet runs of every route type on mainnet (a burner wallet driving
