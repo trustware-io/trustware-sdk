@@ -57,14 +57,21 @@ function solanaProvider(options: { refuse?: string } = {}) {
   return provider;
 }
 
-/** An injected EIP-1193 provider. `refuse` makes eth_requestAccounts fail. */
-function evmProvider(options: { refuse?: string } = {}) {
+/**
+ * An injected EIP-1193 provider. `refuse` makes eth_requestAccounts fail, and
+ * `approval` holds it open until that promise settles, like a wallet prompt
+ * the user has not answered yet.
+ */
+function evmProvider(
+  options: { refuse?: string; approval?: Promise<void> } = {}
+) {
   const listeners = new Map<string, Listener[]>();
   const provider = {
     requests: [] as string[],
     async request({ method }: { method: string }) {
       provider.requests.push(method);
       if (method === "eth_requestAccounts") {
+        await options.approval;
         if (options.refuse) {
           throw Object.assign(new Error(options.refuse), { code: 4001 });
         }
@@ -498,6 +505,84 @@ describe("walletManager and a companion wallet", () => {
     assert.equal(solana.listenerCount("disconnect"), 1);
     solana.emit("disconnect");
     assert.equal(walletManager.status, "idle");
+  });
+
+  it("connects nothing when the user disconnected while the companion's prompt was open", async () => {
+    let approve = () => {};
+    const approval = new Promise<void>((resolve) => {
+      approve = resolve;
+    });
+    const evm = evmProvider({ approval });
+    await connectPhantomSolana(evm);
+
+    const pending = switchToCompanion();
+    await walletManager.disconnect();
+    assert.equal(walletManager.status, "idle");
+    approve();
+
+    assert.deepEqual(await pending, {
+      kind: "superseded",
+      walletName: "Phantom (EVM)",
+    });
+    assert.equal(walletManager.status, "idle");
+    assert.equal(walletManager.wallet, null);
+    assert.equal(walletManager.connectedWalletId, null);
+    assert.equal(walletManager.address, null);
+    assert.equal(evm.listenerCount("accountsChanged"), 0);
+  });
+
+  it("leaves a wallet the user connected while the companion's prompt was open", async () => {
+    let approve = () => {};
+    const approval = new Promise<void>((resolve) => {
+      approve = resolve;
+    });
+    const evm = evmProvider({ approval });
+    const phantomSolana = detectedSolana("phantom-solana", solanaProvider());
+    const rabby = detectedEvm("rabby", evmProvider());
+    walletManager.setDetected([
+      phantomSolana,
+      detectedEvm("phantom-evm", evm),
+      rabby,
+    ]);
+    await walletManager.connectDetected(phantomSolana);
+
+    const pending = switchToCompanion();
+    await walletManager.connectDetected(rabby);
+    assert.equal(walletManager.connectedWalletId, "rabby");
+    approve();
+
+    assert.deepEqual(await pending, {
+      kind: "superseded",
+      walletName: "Phantom (EVM)",
+    });
+    assert.equal(walletManager.status, "connected");
+    assert.equal(walletManager.connectedWalletId, "rabby");
+    assert.equal(walletManager.wallet?.ecosystem, "evm");
+    assert.equal(evm.listenerCount("accountsChanged"), 0);
+  });
+
+  it("does not adopt the companion when the same wallet was reconnected meanwhile", async () => {
+    let approve = () => {};
+    const approval = new Promise<void>((resolve) => {
+      approve = resolve;
+    });
+    const evm = evmProvider({ approval });
+    const solana = solanaProvider();
+    const phantomSolana = detectedSolana("phantom-solana", solana);
+    walletManager.setDetected([phantomSolana, detectedEvm("phantom-evm", evm)]);
+    await walletManager.connectDetected(phantomSolana);
+
+    const pending = switchToCompanion();
+    await walletManager.disconnect();
+    await walletManager.connectDetected(phantomSolana);
+    approve();
+
+    assert.deepEqual(await pending, {
+      kind: "superseded",
+      walletName: "Phantom (EVM)",
+    });
+    assert.equal(walletManager.connectedWalletId, "phantom-solana");
+    assert.equal(walletManager.wallet?.ecosystem, "solana");
   });
 
   it("reads the companion's address without replacing the connected wallet", async () => {

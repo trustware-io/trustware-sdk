@@ -69,7 +69,10 @@ export function useCompanionWallet(params: {
       return;
     }
     if (settled?.key === switchKey) return;
-    if (switchInFlight.current === switchKey) return;
+    // One request at a time, whatever its key: the wallet gets no
+    // overlapping prompts. Settling reruns this effect, which then asks for
+    // the current key.
+    if (switchInFlight.current !== null) return;
     switchInFlight.current = switchKey;
     void switchToCompanion().then((result) => {
       switchInFlight.current = null;
@@ -143,6 +146,13 @@ function senderState(
         kind: "refused",
         walletName: result.walletName,
         message: result.message,
+      };
+    case "superseded":
+      // Reached only when the same connection came back with the same key.
+      return {
+        kind: "refused",
+        walletName: result.walletName,
+        message: `The connected wallet changed while ${result.walletName} was connecting.`,
       };
   }
 }

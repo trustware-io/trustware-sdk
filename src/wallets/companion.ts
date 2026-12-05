@@ -108,7 +108,12 @@ export type CompanionSwitch =
   /** The connected wallet has no companion in this browser. */
   | { kind: "no_companion" }
   /** The wallet refused or failed; the first wallet is still connected. */
-  | { kind: "refused"; walletName: string; message: string };
+  | { kind: "refused"; walletName: string; message: string }
+  /**
+   * The connection changed while the companion was connecting (the user
+   * disconnected, or connected another wallet). Nothing was replaced.
+   */
+  | { kind: "superseded"; walletName: string };
 
 /** The companion's address, read without connecting it in the wallet's place. */
 export type CompanionAddress =
@@ -130,6 +135,9 @@ export async function switchToCompanion(): Promise<CompanionSwitch> {
   if (!companion) return { kind: "no_companion" };
   const target = companion.wallet;
   const walletName = target.meta.name;
+  // The wallet the companion is to replace. The user can disconnect or
+  // connect another one while the companion's prompt is open.
+  const replacedWallet = walletManager.wallet;
 
   let api: WalletInterFaceAPI;
   try {
@@ -150,6 +158,9 @@ export async function switchToCompanion(): Promise<CompanionSwitch> {
     };
   }
 
+  if (walletManager.wallet !== replacedWallet) {
+    return { kind: "superseded", walletName };
+  }
   await replaceConnectedExtensionWallet(target, api);
   return { kind: "switched", wallet: api };
 }
