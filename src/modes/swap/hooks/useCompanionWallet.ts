@@ -8,6 +8,7 @@ import {
   type CompanionSwitch,
 } from "src/wallets/companion";
 import { walletManager } from "src/wallets/manager";
+import { OneAtATime } from "src/widget/lib/oneAtATime";
 
 /** Where the switch to the companion that must send stands. */
 export type CompanionSender =
@@ -59,7 +60,7 @@ export function useCompanionWallet(params: {
     key: string;
     result: CompanionSwitch;
   } | null>(null);
-  const switchInFlight = useRef<string | null>(null);
+  const switchRequests = useRef(new OneAtATime());
 
   useEffect(() => {
     if (!switchKey) {
@@ -72,12 +73,9 @@ export function useCompanionWallet(params: {
     // One request at a time, whatever its key: the wallet gets no
     // overlapping prompts. Settling reruns this effect, which then asks for
     // the current key.
-    if (switchInFlight.current !== null) return;
-    switchInFlight.current = switchKey;
-    void switchToCompanion().then((result) => {
-      switchInFlight.current = null;
-      setSettled({ key: switchKey, result });
-    });
+    const request = switchRequests.current.run(switchToCompanion);
+    if (!request) return;
+    void request.then((result) => setSettled({ key: switchKey, result }));
   }, [switchKey, settled]);
 
   const retrySenderSwitch = useCallback(() => setSettled(null), []);
