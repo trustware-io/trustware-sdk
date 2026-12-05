@@ -134,10 +134,11 @@ export function useWalletTokenState({
             return false;
           }
           // Every chain has answered: only now can a selected token be
-          // judged as one the wallet doesn't hold.
+          // judged as one the wallet doesn't hold. An attempt that found
+          // nothing is retried, and only the retry's answer is final.
           applyWalletTokenState({
             balances: accumulatedBalances,
-            complete: true,
+            complete: isupdated || isRetry,
             chains,
             selectedChain: selectedChainRef.current,
             selectedToken: selectedTokenRef.current,
@@ -160,7 +161,8 @@ export function useWalletTokenState({
           );
           const updatedTokens = applyWalletTokenState({
             balances,
-            complete: true,
+            complete:
+              isRetry || mapWalletTokens(balances, chains, tokens).length > 0,
             chains,
             selectedChain: selectedChainRef.current,
             selectedToken: selectedTokenRef.current,

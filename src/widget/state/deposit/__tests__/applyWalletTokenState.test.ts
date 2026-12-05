@@ -71,6 +71,7 @@ function apply(params: {
   selectedChain: ChainDef | null;
 }) {
   const picks: { token?: string | null; chain?: string | null } = {};
+  let pickedToken: Token | YourTokenData | null | undefined;
   let rows: YourTokenData[] = [];
   applyWalletTokenState({
     balances: params.balances as unknown as Balances,
@@ -80,6 +81,7 @@ function apply(params: {
     selectedToken: params.selectedToken,
     selectedChain: params.selectedChain,
     setSelectedToken: (token) => {
+      pickedToken = token;
       picks.token = token ? `${token.symbol}@${token.chainId}` : null;
     },
     setSelectedChain: (next) => {
@@ -89,7 +91,11 @@ function apply(params: {
       rows = next;
     },
   });
-  return { picks, rows: rows.map((row) => `${row.symbol}@${row.chainId}`) };
+  return {
+    picks,
+    pickedToken,
+    rows: rows.map((row) => `${row.symbol}@${row.chainId}`),
+  };
 }
 
 describe("applyWalletTokenState on a streamed load", () => {
@@ -106,7 +112,7 @@ describe("applyWalletTokenState on a streamed load", () => {
   });
 
   it("refreshes the selected token from its row once its chain answers", () => {
-    const { picks, rows } = apply({
+    const { picks, pickedToken, rows } = apply({
       balances: [POLYGON_ROWS, BASE_ROWS],
       complete: false,
       selectedToken: BASE_ETH,
@@ -115,6 +121,25 @@ describe("applyWalletTokenState on a streamed load", () => {
 
     assert.deepEqual(picks, { token: "ETH@8453" });
     assert.deepEqual(rows, ["ETH@8453", "POL@137"]);
+    // The catalog token it replaces carries no balance; the wallet row does.
+    assert.equal("balance" in BASE_ETH, false);
+    assert.notEqual(pickedToken, BASE_ETH);
+    assert.equal(
+      (pickedToken as YourTokenData | undefined)?.balance,
+      "300000000000000"
+    );
+  });
+
+  it("keeps the selected token through an attempt that found nothing", () => {
+    const { picks, rows } = apply({
+      balances: [],
+      complete: false,
+      selectedToken: BASE_ETH,
+      selectedChain: BASE,
+    });
+
+    assert.deepEqual(picks, {});
+    assert.deepEqual(rows, []);
   });
 
   it("picks the largest holding so far when nothing is selected", () => {
