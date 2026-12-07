@@ -802,8 +802,9 @@ is the base fee plus 20% plus the priority fee, below the bundler's minimum
 (base fee plus 27%, priority fee plus 25%, per Alchemy's bundler FAQ). On
 staging on 2026-12-04 an operation at 7,000,000 / 1,000,000 wei was
 accepted and sat unbundled. That the fee floor is why is inferred, not
-read from a bundler record. `sendUserOperationFees.test.ts` reproduces
-those exact fees from the same base fee.
+read from a bundler record. `sendUserOperationFees.test.ts` sends one
+operation through the same client with no fees given, on the same base
+fee, and reads those exact fees off it.
 
 - **No multiplier.** Rundler builds `suggested` from the base fee it
   requires plus 50% and the priority fee it requires plus 30%

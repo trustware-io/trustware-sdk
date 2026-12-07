@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
 import { TrustwareConfigStore } from "src/config/store";
 import { ResponseShapeError } from "src/core/wire";
+import { createTrustwareSmartAccountClient } from "src/smart-account/client";
 import { sendRouteAsUserOperation } from "src/smart-account/send";
 import type { BuildRouteResult } from "src/types";
 
@@ -231,11 +232,33 @@ describe("sendRouteAsUserOperation fees", () => {
         maxPriorityFeePerGas: SUGGESTED_PRIORITY_FEE,
       },
     ]);
-    assert.notEqual(SUGGESTED_MAX_FEE, ACCOUNT_KIT_MAX_FEE);
     assert.equal(gasPriceCalls(), 1);
     assert.equal(result.userOpHash, USER_OP_HASH);
     assert.equal(result.txHash, BUNDLE_TX);
     assert.deepEqual(await result.receiptDelivery, { kind: "recorded" });
+  });
+
+  it("shows Account Kit pricing the same operation at the fees that sat unbundled, when given none", async () => {
+    const { client } = await createTrustwareSmartAccountClient(
+      OWNER.address,
+      CHAIN_ID,
+      BASE,
+      walletRequest,
+      PAYMASTER
+    );
+
+    // The same client, sent with no fees given: Account Kit prices it.
+    await client.sendUserOperation({
+      uo: { target: ROUTER, data: "0xabcdef", value: 1000n },
+    });
+
+    assert.deepEqual(sentFees, [
+      {
+        maxFeePerGas: ACCOUNT_KIT_MAX_FEE,
+        maxPriorityFeePerGas: CHAIN_PRIORITY_FEE,
+      },
+    ]);
+    assert.equal(gasPriceCalls(), 0);
   });
 
   it("sends nothing when the gas price answer is in the old tier shape", async () => {
@@ -321,5 +344,30 @@ describe("sendRouteAsUserOperation fees", () => {
     assert.equal(gasPriceCalls(), 2);
     assert.equal(paymasterCalls, 2);
     assert.equal(result.userOpHash, USER_OP_HASH);
+  });
+
+  it("sends nothing when the gas price can't be read after the paymaster was unavailable", async () => {
+    paymasterStatuses = [503];
+    const answers: RpcReply[] = [
+      { result: ALCHEMY_GAS_PRICE },
+      { result: { priorityFee: "0xf4240", baseFee: "0x4c4b40" } },
+    ];
+    gasPrice = () => {
+      const answer = answers.shift();
+      assert.ok(answer, "the gas price was asked for a third time");
+      return answer;
+    };
+
+    await assert.rejects(send(), (err: unknown) => {
+      assert.ok(err instanceof ResponseShapeError);
+      assert.equal(
+        err.message,
+        'rundler_getUserOperationGasPrice: field "result" must be an object with a "suggested" object, received {"priorityFee":"0xf4240","baseFee":"0x4c4b40"}'
+      );
+      return true;
+    });
+    assert.deepEqual(sentFees, []);
+    assert.equal(gasPriceCalls(), 2);
+    assert.equal(paymasterCalls, 1);
   });
 });
