@@ -22,6 +22,7 @@ npm run test:unit         # Unit tests (scripts/run-unit-tests.mjs)
 npm run test:widget-smoke # Builds, then runs the widget flow smoke test
 npm run check:surface     # Assert the public export surface hasn't drifted
 npm run check:host-types  # After a build: typecheck scripts/host-types against dist
+npm run test:dist         # After a build: entries share one copy of each module (BVT-494)
 npm run size              # Report gzipped size per entry point
 npm run size:check        # Same, but fails when an entry exceeds its budget
 ```
@@ -1008,6 +1009,22 @@ WalletConnect uses `@reown/appkit-universal-connector` (`@reown/appkit*` ^1.8.x)
 - **Bundler**: tsup (esbuild-based)
 - **Output**: ESM + CJS + TypeScript declarations
 - **External deps**: react, react-dom, wagmi, @rainbow-me/rainbowkit, @walletconnect/ethereum-provider, qrcode, radix-ui (viem stays external too — peer dep)
+- **One build, split into chunks (BVT-494).** Every entry is in one tsup
+  config with `splitting: true`, for ESM and CJS alike, so a module two
+  entries use lives in one shared chunk and exists once at runtime. Before,
+  each entry carried its own copy: an error thrown by `./smart-account` or
+  `./core` failed `instanceof` against the class exported from the root, and
+  `Trustware.init` from the root left `./core`'s config store empty. Don't
+  add a second tsup config or turn splitting off. `npm run test:dist` checks
+  the built output, and CI runs it.
+- **Never import the root barrel (`src`, `src/index`) from inside `src/`.**
+  The root is an entry and reaches the whole widget, so one such import in
+  `src/config/merge.ts` put the widget in every entry's chunk graph
+  (`./smart-account` measured 647 kB against a 65 kB budget). ESLint refuses
+  it. Import from the defining module.
+- What splitting does not cover: a process that loads the ESM build and the
+  CJS build of the SDK side by side (the dual-package hazard) still holds two
+  copies of everything.
 
 ## Code Style
 

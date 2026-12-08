@@ -10,7 +10,7 @@ import {
 } from "./defaults";
 import { DEFAULT_FEATURE_FLAGS, DEFAULT_RETRY_CONFIG } from "../types/config";
 import { resolveRouteRefreshMs } from "./routeRefresh";
-import { validateAddressForChain } from "src";
+import { validateAddressForChain } from "src/validation/address";
 import { TrustwareError } from "src/errors/TrustwareError";
 import { TrustwareErrorCode } from "src/errors/errorCodes";
 // import { getUniversalConnector } from "./walletconnect";
