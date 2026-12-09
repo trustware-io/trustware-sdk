@@ -11,7 +11,7 @@ const baseConfig: Options = {
   target: "es2020",
   sourcemap: true,
   clean: true,
-  splitting: false,
+  splitting: true,
 
   // Don't bundle peer libs or optional heavy deps (WalletConnect lazy-loaded).
   //
@@ -56,22 +56,22 @@ const baseConfig: Options = {
   },
 };
 
-export default defineConfig([
-  {
-    ...baseConfig,
-    entry: [
-      "src/index.ts",
-      "src/core.ts",
-      "src/wallet.ts",
-      "src/widget.tsx",
-      "src/constants.ts",
-    ],
-  },
-  {
-    ...baseConfig,
-    // Account Kit is bundled in (devDep, not installed by consumers) so the bundle
-    // is self-contained and Next.js never traces into the SDK's node_modules for it.
-    // viem is external via baseConfig, as everywhere else.
-    entry: ["src/smart-account.ts"],
-  },
-]);
+// One build for every entry, with splitting, so a module that more than one
+// entry uses lands in one shared chunk and exists once at runtime. Two builds
+// (or no splitting) gave each entry its own copy of every class and store:
+// an error thrown by ./smart-account failed `instanceof` against the class
+// exported from the root (BVT-494).
+//
+// Account Kit is bundled in (devDep, not installed by consumers) so Next.js
+// never traces into the SDK's node_modules for it.
+export default defineConfig({
+  ...baseConfig,
+  entry: [
+    "src/index.ts",
+    "src/core.ts",
+    "src/wallet.ts",
+    "src/widget.tsx",
+    "src/constants.ts",
+    "src/smart-account.ts",
+  ],
+});

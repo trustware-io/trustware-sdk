@@ -69,6 +69,7 @@
     "check:surface": "node scripts/check-public-surface.mjs",
     "check:host-types": "tsc -p scripts/host-types/tsconfig.json",
     "test:unit": "node scripts/run-unit-tests.mjs",
+    "test:dist": "node --test scripts/dist-shared-modules.test.mjs",
     "test:widget-smoke": "npm run build && node --test scripts/widget-flow-smoke.test.mjs",
     "test:balances-live": "npm run build:local && node --test scripts/balances-stream-live.test.mjs",
     "test:publish-guard": "node --test scripts/assert-version-advances.test.mjs",
