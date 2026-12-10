@@ -16,7 +16,8 @@ import {
 } from "./routes";
 import { submitReceipt } from "./receipt";
 export { ReceiptCommitError, RETRYABLE_RECEIPT_CODES } from "./receipt";
-export { RouteExpiredError, RouteResponseError } from "./routeExpiry";
+export { RouteExpiredError } from "./routeExpiry";
+export { ResponseShapeError } from "./wire";
 export { assertValidPostHook, assertValidVaultRequest } from "./routes";
 export {
   assertRouteDeliversValue,

@@ -233,7 +233,33 @@ function bindWalletConnectEvents(
   };
 }
 
+// Assigned inside the class, the only place that can reach its private state.
+let replaceConnectedWallet: (
+  manager: WalletManager,
+  target: DetectedWallet,
+  api: WalletInterFaceAPI
+) => Promise<void>;
+
 class WalletManager {
+  static {
+    replaceConnectedWallet = async (manager, target, api) => {
+      manager.clearConnectedState();
+      try {
+        await manager.adoptExtensionWallet(target, api);
+      } catch (error) {
+        // The first wallet is already gone. End as a failed
+        // `connectDetected` does, with no wallet and the error on the
+        // manager, so listeners never see a half-adopted wallet.
+        manager._error = error instanceof Error ? error.message : String(error);
+        manager._status = "error";
+        manager.clearConnectedState();
+        throw error;
+      } finally {
+        manager.emit();
+      }
+    };
+  }
+
   private _status: Status = "idle";
   private _connectedVia: ConnectedVia = null;
   private _wallet: WalletInterFaceAPI | null = null;
@@ -370,13 +396,7 @@ class WalletManager {
       });
 
       if (api && !error) {
-        this._wallet = api;
-        this._connectedVia = "extension";
-        this._connectedWalletId = target.meta.id;
-        this.bindExtensionProviderEvents(target);
-        await this.syncIdentityFromWallet(target.meta.id);
-        this._status = "connected";
-        this._error = null;
+        await this.adoptExtensionWallet(target, api);
         return { error: null, api };
       }
 
@@ -643,6 +663,19 @@ class WalletManager {
     return this._identity.resolve(chain);
   }
 
+  private async adoptExtensionWallet(
+    target: DetectedWallet,
+    api: WalletInterFaceAPI
+  ) {
+    this._wallet = api;
+    this._connectedVia = "extension";
+    this._connectedWalletId = target.meta.id;
+    this.bindExtensionProviderEvents(target);
+    await this.syncIdentityFromWallet(target.meta.id);
+    this._status = "connected";
+    this._error = null;
+  }
+
   private clearProviderCleanup() {
     this._providerCleanup?.();
     this._providerCleanup = null;
@@ -765,6 +798,19 @@ class WalletManager {
 }
 
 export const walletManager = new WalletManager();
+
+/**
+ * Puts an extension wallet that has already connected in the connected
+ * wallet's place, in one step: listeners see "connected" once, and never a
+ * moment with no wallet. Not public API. The wallets barrel does not
+ * re-export it, and `connectDetected` is how a host connects a wallet.
+ */
+export function replaceConnectedExtensionWallet(
+  target: DetectedWallet,
+  api: WalletInterFaceAPI
+): Promise<void> {
+  return replaceConnectedWallet(walletManager, target, api);
+}
 
 export function useWireDetectionIntoManager() {
   const { detected } = useWalletDetection();

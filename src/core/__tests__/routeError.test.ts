@@ -178,6 +178,98 @@ describe("a rejected address", () => {
   });
 });
 
+describe("the address a rejection names", () => {
+  const rejection = (...messages: string[]) =>
+    parseRouteError(
+      routeErrorFromResponse(
+        400,
+        {
+          error: "request rejected: invalid address",
+          code: "invalid_address",
+          providers: messages.map((message, i) => ({
+            name: `provider${i}`,
+            outcome: "rejected",
+            code: "invalid_address",
+            message,
+          })),
+        },
+        "Failed to build route"
+      )
+    );
+
+  it("is the sender when a provider rejected fromAddress", () => {
+    assert.equal(
+      rejection(
+        'provider "squid" rejected fromAddress: invalid EVM address format',
+        'provider "lifi" rejected fromAddress: invalid EVM address format'
+      )?.rejectedField,
+      "fromAddress"
+    );
+  });
+
+  it("is the recipient when a provider rejected toAddress", () => {
+    assert.equal(
+      parseRouteError(
+        routeErrorFromResponse(400, invalidAddressBody, "Failed to build route")
+      )?.rejectedField,
+      "toAddress"
+    );
+  });
+
+  it("is the sender when providers name both, since the API checks it first", () => {
+    assert.equal(
+      rejection(
+        'provider "relay" rejected toAddress: invalid Solana address',
+        'provider "squid" rejected fromAddress: invalid EVM address format'
+      )?.rejectedField,
+      "fromAddress"
+    );
+  });
+
+  for (const message of [
+    "",
+    "rejected fromAddress: invalid EVM address format",
+    'provider "squid" rejected refundAddress: invalid',
+    'the provider "squid" rejected fromAddress: invalid',
+  ]) {
+    it(`is unknown for the message ${JSON.stringify(message)}`, () => {
+      assert.equal(rejection(message)?.rejectedField, null);
+    });
+  }
+
+  it("is read only from rejected outcomes", () => {
+    const facts = parseRouteError(
+      routeErrorFromResponse(
+        404,
+        {
+          error: "no route available for this pair",
+          code: "no_route_available",
+          providers: [
+            {
+              name: "squid",
+              outcome: "declined",
+              code: "no_routes",
+              message:
+                'provider "squid" rejected fromAddress: invalid EVM address format',
+            },
+          ],
+        },
+        "Failed to build route"
+      )
+    );
+    assert.equal(facts?.rejected, false);
+    assert.equal(facts?.rejectedField, null);
+  });
+
+  it("is unknown on the legacy summary string", () => {
+    assert.equal(
+      parseRouteError("no route available for this pair (squid: no_routes)")
+        ?.rejectedField,
+      null
+    );
+  });
+});
+
 describe("isRouteError", () => {
   it("recognizes a RouteError from another realm by shape", () => {
     // A bundle boundary can hand us an object whose Error prototype is not

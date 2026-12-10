@@ -9,7 +9,8 @@
     "lib": ["ES2022", "DOM"],
     "paths": {
       "@trustware/sdk": ["../../dist/index.d.ts"],
-      "@trustware/sdk/core": ["../../dist/core.d.ts"]
+      "@trustware/sdk/core": ["../../dist/core.d.ts"],
+      "@trustware/sdk/wallet": ["../../dist/wallet.d.ts"]
     }
   },
   "include": ["*.ts"]

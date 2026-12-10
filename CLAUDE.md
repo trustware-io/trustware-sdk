@@ -22,6 +22,7 @@ npm run test:unit         # Unit tests (scripts/run-unit-tests.mjs)
 npm run test:widget-smoke # Builds, then runs the widget flow smoke test
 npm run check:surface     # Assert the public export surface hasn't drifted
 npm run check:host-types  # After a build: typecheck scripts/host-types against dist
+npm run test:dist         # After a build: entries share one copy of each module (BVT-494)
 npm run size              # Report gzipped size per entry point
 npm run size:check        # Same, but fails when an entry exceeds its budget
 ```
@@ -121,7 +122,7 @@ Each npm package's trusted-publisher config references the matching GitHub envir
 
 ### Build-time secrets
 
-`TRUSTWARE_API_ROOT`, `TRUSTWARE_GTM_ID`, and `TRUSTWARE_WALLETCONNECT_PROJECT_ID` are sourced from Doppler (`trustware-sdk` project, `stg`/`prd` configs) and synced to the matching GitHub environment. Do **not** add a `prepublishOnly` script — npm runs it during `npm publish` after the workflow's package.json rewrite, with no env scoping, baking empty secrets into the bundle.
+`TRUSTWARE_API_ROOT` and `TRUSTWARE_WALLETCONNECT_PROJECT_ID` are sourced from Doppler (`trustware-sdk` project, `stg`/`prd` configs) and synced to the matching GitHub environment. Do **not** add a `prepublishOnly` script — npm runs it during `npm publish` after the workflow's package.json rewrite, with no env scoping, baking empty secrets into the bundle.
 
 ## Local Development with Example Webapp
 
@@ -218,7 +219,7 @@ If you run `npm run build` without the env var, the SDK will call production API
   - `buildRoute` takes a full `BuildRouteBody` — `fromChain`, `toChain`, `fromToken`, `toToken`, `fromAmount`, `fromAddress`, `toAddress` are all **required**; it does not fall back to the provider config. `fromAmount` is in the source token's smallest unit (`fromAmountUsd` carries the USD figure). Optional `hooks.postHook` does bridge-and-call; `buildRoute`/`buildDepositAddress` run `assertValidPostHook` on it internally. That helper is defined in `src/core/routes.ts` and re-exported from both the package root and `./core`, so hosts can validate a hook before building.
   - There is **no** `getQuote` — the estimate comes back on the route (`route.route?.estimate`, `route.finalExchangeRate`).
   - `buildRouteForReview` / `sendReviewedRoute` (`core/signTimeRoute.ts`) are the review-then-send pair: they rebuild a Solana route right before signing. See "Solana routes are built at sign time".
-  - The status wire payload is entirely snake_case while `Transaction` is camelCase. `getStatus` runs `normalizeStatusPayload` (`src/core/routes.ts`) to map every field onto the camelCase names the type advertises, keeping the raw wire keys alongside them. Before 1.1.11 it mapped only `request_id`/`provider_request_id`, so `sourceTxHash`/`destTxHash`/`intentId` read `undefined` everywhere except swap mode, which re-mapped four of them itself in `normalizeTx`.
+  - `getStatus` parses the `/route-intent/{id}/status` body with `parseTransactionStatus` (`src/core/statusWire.ts`). See "API version and response parsing" below for the wire names and the one place the SDK's names differ from them.
 - **Validation**: `validateAddressForChain`, `validateRouteAddresses`.
 - **Data hooks** (`core/useChains.ts`, `core/useTokens.ts`): `useChains`, `useTokens`.
 - **Tx** (`core/tx.ts`): `sendRouteTransaction`, `runTopUp`. `runTopUp` builds and sends in one go, so its Solana transaction is already fresh. Widget flows don't call `sendRouteTransaction` directly; they go through `core/signTimeRoute.ts` (see "Solana routes are built at sign time"). `runTopUp({ fromAmount, ... })` resolves the rest from config, sends, submits the receipt, and polls — it resolves to the `Transaction` that `pollStatus` returns (read `sourceTxHash`/`destTxHash`; there is no `txHash` field).
@@ -227,6 +228,51 @@ There is **no** event-emitter on the facade (`Trustware.on` does not exist). Eve
 
 - **Route value guard** (`core/routeValue.ts`): `buildRoute`, `buildDepositAddress` and `sendRouteTransaction` all run `assertRouteDeliversValue`, which throws a `RouteError` (`code: "fees_exceed_output"`, one `declined` provider outcome with the same code, `status: 0`) when `toAmountUsd − totalFeesUsd < 0`. The backend ranks on that `net_usd` but never sends it or rejects on it, so the SDK recomputes it from the estimate. Fails open when either USD figure is missing. Lives in core, not a mode, so every consumer gets the same verdict; `mapError` maps the code to category `"fees_exceed_output"`.
 - Other core modules: `http.ts` (fetch wrapper + retry/rate-limit, exports `RateLimitError`), `routeError.ts` (structured `RouteError` + code vocabularies; provider outcomes are `declined` / `failed` / `rejected`, the last being a 400 `invalid_address` verdict that `mapError` maps to category `"invalid_address"`), `forex.ts`, `registryClient.ts`, `sdkRpc.ts`.
+
+### API version and response parsing (BVT-450)
+
+The SDK speaks `/api/v2` only. The backend's v2 is v1 with every JSON field in
+camelCase (spec: quicklinks_v1 `docs/plans/2026-11-12-bvt-450-camelcase-api-v2.md`,
+section 3 is the field list). `/api/v1` is frozen and sunsets on 2027-03-31.
+
+- **One version constant.** `API_VERSION` (`src/constants.ts`) is the only place
+  a version is spelled. `apiBase()` (`src/core/http.ts`) is the root, the prefix
+  and that version, and every request URL, the registry's included, is
+  `${apiBase()}/<path>`. `apiVersion.test.ts` fails if a source file appends a
+  version of its own.
+- **Parse at the HTTP boundary, once.** `src/core/wire.ts` holds the readers
+  (`requireString`, `optionalNumber`, ...) and `ResponseShapeError`, which names
+  the endpoint, the field and what arrived. The parsers that use them:
+  `parseTransactionStatus`, `parseExecutionStep`, `parseStepReceiptResult`
+  (`statusWire.ts`), `parseCommitResult` (`receipt.ts`), the balance parsers
+  (`balances.ts`) and `fetchNativePriceUsd`/`fetchTokenPriceUsd` (`prices.ts`).
+  Past them, code reads typed SDK values and never a wire key.
+- **One error for a broken response (ruling 2026-12-04).** `ResponseShapeError`
+  is the only error a response that breaks the contract throws, with
+  `source`, `field` and `received`. It replaces `RouteResponseError`, which
+  1.1.18 to 1.1.20-staging.1 threw for a route's bad `expiresAt` or `Date`
+  header: the two meant the same thing, and a host had to test both. The
+  route expiry parsers (`routeExpiry.ts`) now throw it with `source`
+  naming the endpoint and the intent and `field` `"expiresAt"` or `"Date"`
+  (the header). It is exported from the package root and `./core`, beside
+  `RouteExpiredError`. The class name and those three properties are public;
+  the message text is not. Signed off as a breaking change: a host that
+  checked `instanceof RouteResponseError` checks `ResponseShapeError`.
+- **No v1 fallback, no dual reading.** A missing required field throws; a v1
+  spelling is not looked up. A payload field the SDK's type does not name is not
+  carried onto the result.
+- **Where the SDK's name is not the wire's.** `Transaction` keeps the names it
+  had: `createdDate`/`updatedDate` for `createDate`/`updateDate`,
+  `quoteToAmountUSD`, `approvedSponsoredGasUSD`, `gasSponsoredUSD`,
+  `actualSponsoredGasUSD` and `isGMPTransaction` for the wire's `...Usd` and
+  `isGmpTransaction`. The tables in `statusWire.ts` are the one place that says so.
+- **What the SDK does not read.** The error body's `requestId`, `retryAfter` and
+  `requiredScope` (the 429 wait comes from the `Retry-After` header), the
+  `/sdk/validate` body (a 200 is the validation), and the `min_raw`/`max_conc`
+  query parameters of the wallet scan, which the SDK never sends.
+- **Values do not change.** Status strings, error codes, enum values and the
+  contents of provider payloads (`transactionRequest`, `statusRaw`, `routePath`,
+  `routeStatus`, a step's `detail`) are the same on both versions.
 
 ### Provider (`src/provider.tsx`)
 
@@ -240,53 +286,28 @@ There is **no** event-emitter on the facade (`Trustware.on` does not exist). Eve
 - `pages/` — `Home`, `SelectToken`, `CryptoPay/` (deposit/amount flow + `RouteQuoteLoader.tsx`), `Processing`, `Success`, `Error`.
 - `state/deposit/` — navigation + wallet/token state hooks (`useDepositNavigationState`, `useWalletTokenState`, `useWalletConnect`, `useWalletSessionState`, `useThemePreference`, `types.ts`).
 - `features/` — feature folders (`amount`, `route-preview`, `token-selection`, `transaction`, `wallet`). Domain logic and view-model hooks live here, not in `pages/`.
-- `app/` — shell plumbing: `WidgetRouter.tsx`, `WidgetPersistence.ts`, `WidgetShellOverlays.tsx`, `widgetSteps.ts`, `WidgetAnalytics.tsx`.
+- `app/` — shell plumbing: `WidgetRouter.tsx`, `WidgetPersistence.ts`, `WidgetShellOverlays.tsx`, `widgetSteps.ts`.
 - `components/`, `hooks/`, `context/`, `data/` (`popularChains.json`, `featuredAssets.json`), `helpers/`, `lib/` (`mapError.ts` — maps backend/route errors → user-facing messages for the Error page; `utils.ts`), `styles/`, `utils/`, `__tests__/`. `components/` is shell UI and reusable primitives; it should not import SDK orchestration code.
 
-### Analytics (GA4 via GTM)
+### No Google Analytics (BVT-477, 2026-11-25)
 
-`src/hooks/useGTM.ts` exposes two hooks with different jobs. `useGTM(gtmId)`
-loads the container; `useGTMTracker()` only pushes to an already-loaded one.
-Event-only consumers must use the tracker.
+The SDK loads no Google Tag Manager container and reports nothing to Google
+Analytics. The ticket's reason: "We now use our own analytics".
+`useGTM`, `useGTMTracker`, `WidgetAnalytics`, the `payment_initiated` /
+`payment_completed` / `token_approval_initiated` GA4 events and the
+`TRUSTWARE_GTM_ID` build setting were deleted, along with the backend's
+BigQuery queries that read them. Do not add a GTM, gtag or `dataLayer` call
+back. Hosts still get `transaction_started` / `transaction_success` and the
+rest of `TrustwareEvent` through `onEvent`; that stream never left the page
+and is unchanged.
 
-`WidgetAnalytics` (`src/widget/app/`) is the single `useGTM` caller. It wraps
-the mode branch in `TrustwareWidgetV2`, above both `SwapMode` and
-`DepositProvider`, so the container loads for either mode. It used to sit
-inside `WidgetInner`, which only renders on the deposit path, and swap-mode
-hosts consequently reported nothing to GA4 at all. Keep it above the branch;
-`grep -rn "useGTM(" src/` should return exactly one call site.
-
-Container ownership is refcounted at module scope in `useGTM.ts`: the script
-loads on 0 → 1 owners and unloads on 1 → 0, so two widgets on one page share
-one container and the first to unmount does not silence the second.
-
-Two events reach BigQuery, and their names and param keys are fixed by the BI
-queries in `quicklinks_v1/iluvatar/db/g4a_repo.go` — renaming either breaks
-dashboards outside this repo:
-
-| Event               | Deposit                                                   | Swap                                        |
-| ------------------- | --------------------------------------------------------- | ------------------------------------------- |
-| `payment_initiated` | `features/transaction/hooks/useTransactionActionModel.ts` | `modes/swap/SwapMode.tsx` (`handleExecute`) |
-
-`payment_initiated` fires once per send, not per confirm: both flows pass
-a callback to `prepareConfirmedSend`, which runs it only when the route is
-cleared for signing. A confirm whose Solana rebuild comes back materially
-worse goes back to review and reports nothing. ESLint allows the literal
-`"payment_initiated"` only in `src/widget/lib/confirmedSend.ts`
-(`PAYMENT_INITIATED`).
-| `payment_completed` | `widget/hooks/useTransactionPolling.ts`                   | `modes/swap/SwapMode.tsx` (`onSuccess`)     |
-
-Both carry `from_chain`, `from_token`, `to_chain`, `to_token`, `domain`. Deposit
-reads its destination from `config.routes`; **swap must not** — `routes` is
-optional under `mode: "swap"` and is usually undefined, so swap reads its own
-`toChain`/`toToken` state. `modes/swap/analytics.ts` builds the payload and
-guards each emit with `claimAttemptOnce`, keyed on the route **object
-identity** rather than `intentId`: `buildRoute` falls back to `intentId: ""`,
-which an id-keyed guard would read as unclaimable and silently drop.
-
-Collection is gated on `features.shouldAllowGA4` (default true), checked inside
-`useGTM`. `GTM_ID` is baked at build time from `TRUSTWARE_GTM_ID`; an empty
-value in a dev build logs and no-ops rather than throwing.
+**Breaking change to the public API (signed off 2026-11-25: "Remove both
+outright").** `features.shouldAllowGA4` is gone from `FeatureFlags` and
+`ResolvedFeatureFlags`, and `GTM_ID` is no longer exported from the package
+root or `./constants`. A TypeScript host that still sets the flag gets an
+excess-property error and deletes the line; at runtime an unknown feature
+key is ignored, so a JavaScript host needs no change. The alternative, keeping
+the flag as a deprecated no-op, was offered and declined.
 
 ### Widget Navigation (real flow)
 
@@ -324,8 +345,7 @@ Rules that follow from it:
   (rebuilding a Solana route) and returns a branded `SignableRoute`, which
   is the only route `sendSignableRoute` accepts, beside the reviewed
   `BuiltRoute` it rebuilds from if signing outlasts the blockhash. `sendReviewedRoute` is the
-  two in one call, for hosts. Widget flows call `prepareConfirmedSend`
-  (`src/widget/lib/confirmedSend.ts`), which wraps `routeForSigning`, and
+  two in one call, for hosts. Widget flows call `routeForSigning` and
   then send through `sendSignableRoute` or the smart-account override, so
   the override also only ever gets a cleared route. ESLint forbids
   `sendRouteTransaction` and `buildRoute` under `src/widget/` and
@@ -509,13 +529,13 @@ Proxy contract (quicklinks_v1 `stephen/bvt-280-mayan-blockhash-rent`,
 scope) and use its envelope: `{"success": true, "data": …}`, or
 `{"success": false, "error": {"code", "message", "context"}}`.
 
-- `GET /v1/sdk/rpc/solana/blockhash-valid?chainId=<chain>&blockhash=<base58>`,
+- `GET /v2/sdk/rpc/solana/blockhash-valid?chainId=<chain>&blockhash=<base58>`,
   with the same `chainId` as `send-serialized`. 200 carries
   `data.valid`, from `isBlockhashValid` at `processed`. 400 is
   `INVALID_REQUEST`, `UNSUPPORTED_CHAIN_TYPE` or `CHAIN_NOT_FOUND`. 503
   `RPC_CALL_FAILED` is transient: the next iteration checks again, and it
   is never read as invalid or expired.
-- `POST /v1/sdk/rpc/solana/send-serialized` with
+- `POST /v2/sdk/rpc/solana/send-serialized` with
   `{chainId, serializedTransaction, skipPreflight?}` (left out means
   `false`). 409 `ALREADY_PROCESSED` (with `context.signature`) and 503
   `BROADCAST_FAILED` both keep a rebroadcast loop going. On the first,
@@ -557,8 +577,6 @@ The rules:
   error. It never loops, and never asks a third time.
 - The receipt is posted only for the transaction actually sent. The first
   route's intent stays an ordinary abandoned one.
-- `payment_initiated` still fires once per actual send: the retry belongs
-  to the same confirm and doesn't report again.
 - `BLOCKHASH_NOT_FOUND` sits beside `ALREADY_PROCESSED` in
   `SDK_RPC_CODES`.
 - A 503 on the validity check before the first send says nothing about
@@ -582,9 +600,7 @@ inclusion" text) on an invalid answer or `BLOCKHASH_NOT_FOUND`.
 reruns `routeForSigning(reviewed)`, calls `onRetry` with
 `SIGNING_RETRY_MESSAGE`, and sends the rebuild. A second one propagates.
 Deposit shows the message under the swipe (`CryptoPaySwipeSection`), swap
-on its processing screen. `payment_initiated` fires only from
-`prepareConfirmedSend`, which runs before the first prompt, so the retry
-can't report again. `npm run check:host-types` typechecks the host example
+on its processing screen. `npm run check:host-types` typechecks the host example
 in `scripts/host-types/` against the built typings.
 
 **Host API (signed off 2026-10-16, exactly as proposed).**
@@ -747,7 +763,7 @@ one yet.
   response's `Date` header (IMF-fixdate, round-trip checked; the backend
   exposes it over CORS) into `serverClockOffsetMs = Date.parse(Date) -
   Date.now()` at arrival. A missing or malformed value of either throws
-  `RouteResponseError`; the device clock is never used in place of
+  `ResponseShapeError`; the device clock is never used in place of
   `Date`. Expiry is judged on the latest the server's clock can read,
   `Date.now() + serverClockOffsetMs + 999 >= expiresAt` (`serverNowMs`,
   the one place the 999 ms lives): `Date` is truncated to the second, so
@@ -771,9 +787,159 @@ one yet.
   It travels through `SolanaWalletInterface.sendSerializedTransaction`'s
   `options.routeIntentId`.
 
+### Sponsored user operations use the bundler's suggested fees (2026-12-04)
+
+Every attempt of the send loop in `src/smart-account/send.ts` that doesn't
+follow a fee rejection is priced by `fetchSuggestedUserOperationFees`
+(`src/smart-account/fee-utils.ts`): `suggested.maxFeePerGas` and
+`suggested.maxPriorityFeePerGas` from `rundler_getUserOperationGasPrice`,
+used as they are.
+
+Why: the code used to read `fast` / `standard` / `slow` from that answer.
+Alchemy's answer has none of those keys, and its docs name only
+`suggested`. So the read returned `undefined` every time, without a word,
+and Account Kit's own estimate priced the operation. On Base that estimate
+is the base fee plus 20% plus the priority fee, below the bundler's minimum
+(base fee plus 27%, priority fee plus 25%, per Alchemy's bundler FAQ). On
+staging on 2026-12-04 an operation at 7,000,000 / 1,000,000 wei was
+accepted and sat unbundled. That the fee floor is why is inferred, not
+read from a bundler record. `sendUserOperationFees.test.ts` sends one
+operation through the same client with no fees given, on the same base
+fee, and reads those exact fees off it.
+
+- **No multiplier.** Rundler builds `suggested` from the base fee it
+  requires plus 50% and the priority fee it requires plus 30%
+  (rundler `docs/architecture/rpc.md`; the captured Base answer matches:
+  5,000,000 x 1.27 x 1.5 + 1,000,000 x 1.3 = 10,825,000). The old `* 2n`
+  was never applied, because its branch never matched.
+- **The answer is parsed strictly.** Anything but an object with a
+  `suggested` object holding two JSON-RPC hex quantities throws
+  `ResponseShapeError` with source `rundler_getUserOperationGasPrice`.
+- **A failed call fails the send, with nothing sent.** This was chosen in
+  the fix and reported for review; it is not a user ruling. There is no
+  price to fall back to: Account Kit's estimate is the one known to
+  underprice. Transient failures are already retried below this call, by
+  viem's transport (3 retries) and `withRateLimitRetry`. Both widgets
+  already handle a sponsored send that throws before the bundler accepted
+  anything: swap mode sends from the wallet instead, and deposit mode
+  shows the error and uses the wallet on the next try.
+- The retry path is unchanged: 112% of the bundler-reported fees on
+  `-32602 replacement underpriced`, 101% on `-32000 precheck failed`.
+- Not verified: that Alchemy answers this method on every chain the
+  sponsored path runs on. A chain where it doesn't now fails the sponsored
+  send, naming the method, instead of sending underpriced.
+
+### Burner-wallet findings (2026-12-04)
+
+Real-wallet runs of every route type on mainnet (a burner wallet driving
+the local widget) found these. The user ruled "just fix them".
+
+- **Swap mode's pickers list every chain, whatever wallet is connected**
+  (user ruling 2026-12-04: "the user can enter an evm receive address in
+  the ui, dont hide chains"). A first fix that limited the sell picker to
+  the connected wallet's chain family was reverted.
+- **A wallet app with an account on both chain families uses both** (user
+  ruling 2026-12-04: "it could just use the sol addr of ur wallet
+  automatically", then the choice "Also use Phantom's EVM account").
+  Phantom is two entries in `WALLETS`, `phantom-solana` and `phantom-evm`,
+  and the widget still holds one connected wallet. `src/wallets/companion.ts`
+  pairs the two. MetaMask is paired the same way, `metamask` with
+  `metamask-solana` (user ruling 2026-12-04: "do the same thing for
+  metamask solana mode"). In swap mode the sell token's chain decides which account
+  is the connected wallet: with Phantom (Solana) connected, picking a sell
+  token on an EVM chain connects Phantom (EVM) in its place
+  (`switchToCompanion`), so the sender, the balances and the
+  signer are all the EVM account. A refused switch leaves the first wallet
+  connected and the CTA reads "Connect Phantom (EVM)". When the buy chain
+  is the other family, the receive-address field is filled with the other
+  account's address (`companionAddress`); the user can still
+  change it. A wallet with no pair (Solflare, Rabby) behaves as before:
+  the receive field is empty, and an unsendable sell token gets the API's
+  `invalid_address` verdict. Deposit mode does not switch accounts yet.
+  Verified on mainnet 2026-12-04: Phantom (Solana) connected, Base ETH
+  sold for SOL from the EVM account (`0xf61d207f…b31c`), SOL delivered to
+  the filled Solana address. And for MetaMask: MetaMask connected, SOL
+  sold for Base USDC from the Solana account (`5Dm9NLWz…3XVq`), USDC
+  delivered to the filled EVM address. MetaMask's Solana account is a
+  Wallet Standard wallet, wrapped by `walletStandardToSolanaProvider`
+  (`src/wallets/solana.ts`), so its signing path is not Phantom's.
+  **None of this is public API** (user ruling 2026-12-04: "make the
+  companion stuf internally"). `switchToCompanion`, `companionAddress` and
+  their result types live in `src/wallets/companion.ts`, which no barrel
+  re-exports, and `walletManager` gains no member. The switch needs the
+  manager's private state, so `manager.ts` exports
+  `replaceConnectedExtensionWallet` for it, and the wallets barrel names
+  what it re-exports from `./manager` instead of `export *`, which is what
+  keeps that function out of `@trustware/sdk/wallet`.
+  `scripts/host-types/wallet-entry.ts` fails the build if a host can reach
+  any of them.
+- **A streamed balance load keeps the selected token until every chain has
+  answered.** Balances arrive chain by chain. `applyWalletTokenState` used
+  to judge the selected token against each partial result, so a token on a
+  chain that had not answered yet was replaced by the largest holding so
+  far, and the next chunk could then restore the token without its chain
+  (Base ETH shown on Polygon with POL's balance). It now replaces a token
+  the wallet doesn't hold only on the `complete` load. The account switch
+  above hits this on every switch, since a token is always selected then.
+- **The API judges a route's addresses, not `buildRoute`** (user ruling
+  2026-12-04: "the sdk should not check"). Case 08 (Phantom connected,
+  ETH on Base to SOL) sent the Solana address as `fromAddress`.
+  `buildRoute` ran `validateRouteAddresses` before any request (added in
+  63f9a8d, 2026-03-20) and threw "From address: EVM addresses must be
+  0x-prefixed 20-byte hex strings.", which mapError showed as "An
+  unexpected error occurred". The API refuses the same request with a 400
+  `invalid_address` and one `rejected` outcome per provider, so the
+  pre-check is gone and that verdict is the one shown.
+  `validateRouteAddresses` stays exported for hosts. `buildRoute` checks
+  no address at all.
+- **The SDK validates no Bitcoin addresses** (user ruling 2026-12-04: "we
+  dont validate btc addresses, so remove btc related code").
+  `validateBtcAddress`, the BTC deposit refund-address rule (in
+  `buildRoute` and `validateRouteAddresses`) and the swap receive field's
+  Bitcoin pattern are deleted. A Bitcoin chain gets the verdict of any
+  chain type the SDK has no validator for: `validateAddressForChain`
+  answers "Unsupported or unknown chain type." `refundAddress` is still
+  sent to the API as given. `validateBtcAddress` was exported from the
+  package root and `validateRouteAddresses` took a `refundAddress`, so
+  both removals are breaking changes. The widget already hid Bitcoin
+  chains (`useChains`); the rest of the Bitcoin code (the WalletConnect
+  network, the hidden wallet tab, the chain-type alias) is not address
+  validation and stays.
+- **The error names the address the API refused.** The outcome's message
+  is `provider "<name>" rejected fromAddress: ...` or `... rejected
+  toAddress: ...` (quicklinks_v1 `engine/capabilities.go`,
+  `validateAddressField`), the only place the field is named.
+  `parseRouteError` reads it into `rejectedField`, as it already reads a
+  minimum out of a provider message. mapError says the connected wallet
+  can't send from that network for `fromAddress`, the recipient is invalid
+  for `toAddress`, and names neither when no message says which. A wallet
+  that can't send from the sell chain is still pickable; that product gap
+  is open.
+- **Tracking waits longer once the backend holds the transaction.** A
+  Polygon to Base deposit finished in about 7.5 min, but the widget showed
+  "Request Timed Out" at 5 min while the backend reported `bridging`.
+  `TRACKING_TIMEOUT_MS` (5 min) still bounds tracking while the backend
+  has no record of the send. Once the backend holds it (the receipt was
+  recorded, or a status read shows `submitted` or `bridging`), tracking
+  runs to `RECORDED_TRACKING_TIMEOUT_MS` (60 min) from the start. 60 min covers slow bridges (Ethereum finality,
+  canonical L2 bridges) with room to spare, and still ends.
+- **Solana send failures say what happened.** The send loop's three
+  failures ("was not sent", "failed on chain", "expired before
+  inclusion") fell through mapError to "Something Went Wrong", and
+  deposit's `mapTransactionError` read "on chain" as a wrong network.
+  `parseSolanaSendFailure` (`src/wallets/solanaBroadcast.ts`) is the one
+  reader of those messages; mapError maps them before its substring rules
+  (a base58 signature can spell "rpc"), and both pre-mappers pass them
+  through whole. A preflight refusal for `insufficient lamports` reads
+  "Not Enough SOL".
+- **The token in config examples is an address.** `toToken: "USDC"` as a
+  symbol got "No Route Found" on 2026-12-04; the address routed. The
+  examples below also pass `apiKey` inside `config`, the only place
+  `TrustwareProvider` reads it.
+
 ### Other Subsystems
 
-- `src/modes/swap/` — swap mode, selected with top-level `mode: "swap"` (the older `features.swapMode: true` is deprecated but still honored as equivalent): `SwapMode.tsx`, `currency.ts`, `analytics.ts` (GA4 payload builder + once-per-attempt guard), hooks (`useSwapRoute`, `useSwapExecution`, `useForex`), components.
+- `src/modes/swap/` — swap mode, selected with top-level `mode: "swap"` (the older `features.swapMode: true` is deprecated but still honored as equivalent): `SwapMode.tsx`, `currency.ts`, hooks (`useSwapRoute`, `useSwapExecution`, `useForex`), components.
   - Picking the token the other side already holds flips the two sides, the same as the flip button (`sides.ts`). A flip is refused when it would put a token on the buy side the host forbids (`swapLockDestToken`, or a token outside `swapAllowedDestTokens`). In that case the flip button is disabled and the sell picker hides the buy token.
   - Both sides hold the same token only during a vault deposit: selling a vault's own asset into it is a real route (BVT-398's "move to a better vault"), so with a vault selected that pick just sets the sell token. Automatic picks (the wallet's largest balance on connect, the host's default buy token) never put one token on both sides outside a vault deposit; they leave the sell side empty instead.
 - `src/smart-account/` — ERC-4337 path: `createTrustwareSmartAccountClient`, `sendRouteAsUserOperation`, `permit2.ts` (`PERMIT2`, `randomPermit2Nonce`), `uniswap.ts`, `fee-utils.ts`.
@@ -843,6 +1009,22 @@ WalletConnect uses `@reown/appkit-universal-connector` (`@reown/appkit*` ^1.8.x)
 - **Bundler**: tsup (esbuild-based)
 - **Output**: ESM + CJS + TypeScript declarations
 - **External deps**: react, react-dom, wagmi, @rainbow-me/rainbowkit, @walletconnect/ethereum-provider, qrcode, radix-ui (viem stays external too — peer dep)
+- **One build, split into chunks (BVT-494).** Every entry is in one tsup
+  config with `splitting: true`, for ESM and CJS alike, so a module two
+  entries use lives in one shared chunk and exists once at runtime. Before,
+  each entry carried its own copy: an error thrown by `./smart-account` or
+  `./core` failed `instanceof` against the class exported from the root, and
+  `Trustware.init` from the root left `./core`'s config store empty. Don't
+  add a second tsup config or turn splitting off. `npm run test:dist` checks
+  the built output, and CI runs it.
+- **Never import the root barrel (`src`, `src/index`) from inside `src/`.**
+  The root is an entry and reaches the whole widget, so one such import in
+  `src/config/merge.ts` put the widget in every entry's chunk graph
+  (`./smart-account` measured 647 kB against a 65 kB budget). ESLint refuses
+  it. Import from the defining module.
+- What splitting does not cover: a process that loads the ESM build and the
+  CJS build of the SDK side by side (the dual-package hazard) still holds two
+  copies of everything.
 
 ## Code Style
 
@@ -947,11 +1129,11 @@ import { TrustwareProvider } from "@trustware/sdk";
 function App() {
   return (
     <TrustwareProvider
-      apiKey="your-api-key"
       config={{
+        apiKey: "your-api-key",
         routes: {
           toChain: 8453, // Base chain ID
-          toToken: "USDC",
+          toToken: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", // USDC on Base
           toAddress: "0x...", // Destination wallet
         },
       }}
@@ -993,11 +1175,11 @@ function Providers({ children }) {
       <QueryClientProvider client={queryClient}>
         <RainbowKitProvider>
           <TrustwareProvider
-            apiKey={process.env.NEXT_PUBLIC_TRUSTWARE_API_KEY}
             config={{
+              apiKey: process.env.NEXT_PUBLIC_TRUSTWARE_API_KEY!,
               routes: {
                 toChain: 8453,
-                toToken: "USDC",
+                toToken: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", // USDC on Base
                 toAddress: "0x...",
               },
             }}

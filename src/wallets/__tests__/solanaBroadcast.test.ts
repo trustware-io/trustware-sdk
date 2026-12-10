@@ -12,6 +12,7 @@ import {
   REBROADCAST_INTERVAL_MS,
   broadcastUntilSettled,
   SolanaExpiredBeforeSendError,
+  parseSolanaSendFailure,
   readSignedSolanaTransaction,
   type SignedSolanaTransaction,
   type SolanaBroadcastIO,
@@ -876,7 +877,7 @@ describe("toSolanaWalletInterface with signTransaction", () => {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
-      if (url.endsWith("/v1/sdk/rpc/solana/send-serialized")) {
+      if (url.endsWith("/v2/sdk/rpc/solana/send-serialized")) {
         const body = JSON.parse(String(init?.body));
         order.push(`send(skipPreflight=${body.skipPreflight})`);
         assert.deepEqual(body, {
@@ -887,7 +888,7 @@ describe("toSolanaWalletInterface with signTransaction", () => {
         // A proxy's own answer is not what the SDK reports.
         return reply({ chainId: "solana-mainnet-beta", signature: "rpc-said" });
       }
-      if (url.includes("/v1/sdk/rpc/solana/blockhash-valid?")) {
+      if (url.includes("/v2/sdk/rpc/solana/blockhash-valid?")) {
         const query = new URL(url).searchParams;
         order.push("precheck");
         assert.deepEqual(Object.fromEntries(query), {
@@ -901,7 +902,7 @@ describe("toSolanaWalletInterface with signTransaction", () => {
           rpcHost: "rpc",
         });
       }
-      if (url.includes("/v1/sdk/rpc/solana/tx-status?")) {
+      if (url.includes("/v2/sdk/rpc/solana/tx-status?")) {
         const query = new URL(url).searchParams;
         order.push("status");
         assert.equal(query.get("signature"), bytesSignature);
@@ -931,4 +932,73 @@ describe("toSolanaWalletInterface with signTransaction", () => {
       "status",
     ]);
   });
+});
+
+/** The error a scripted run throws; the run must throw. */
+async function thrownBy(run: Promise<unknown>): Promise<Error> {
+  try {
+    await run;
+  } catch (error) {
+    assert.ok(error instanceof Error);
+    return error;
+  }
+  throw new Error("expected the broadcast to throw");
+}
+
+describe("parseSolanaSendFailure", () => {
+  it("reads a refused first send, keeping the proxy's reason", async () => {
+    const refusal = new SDKRPCError("Failed to broadcast Solana transaction", {
+      code: "BROADCAST_FAILED",
+      status: 503,
+      context: {
+        error:
+          "Transaction simulation failed: insufficient lamports 1830240, need 2039280",
+      },
+    });
+    const { io } = scriptedIO([], [], [refusal]);
+    const error = await thrownBy(broadcastUntilSettled(SIGNED, io));
+    assert.deepEqual(parseSolanaSendFailure(error.message), {
+      kind: "not_sent",
+      reason:
+        "Failed to broadcast Solana transaction: Transaction simulation failed: insufficient lamports 1830240, need 2039280",
+    });
+  });
+
+  it("reads a transaction that landed with an error, keeping the error", async () => {
+    const { io } = scriptedIO([notFound, failed], [true]);
+    const error = await thrownBy(broadcastUntilSettled(SIGNED, io));
+    assert.deepEqual(parseSolanaSendFailure(error.message), {
+      kind: "failed_on_chain",
+      err: '{"InstructionError":[2,{"Custom":6001}]}',
+    });
+  });
+
+  it("reads a transaction that expired before inclusion", async () => {
+    const { io } = scriptedIO([notFound, notFound], [false]);
+    const error = await thrownBy(broadcastUntilSettled(SIGNED, io));
+    assert.deepEqual(parseSolanaSendFailure(error.message), {
+      kind: "expired_before_inclusion",
+    });
+  });
+
+  it("reads a multi-line reason whole", () => {
+    assert.deepEqual(
+      parseSolanaSendFailure(
+        "Solana transaction 5abc was not sent: simulation failed:\nProgram log: x."
+      ),
+      { kind: "not_sent", reason: "simulation failed:\nProgram log: x" }
+    );
+  });
+
+  for (const message of [
+    "Couldn't confirm Solana transaction 5abc: Failed to read Solana transaction status.",
+    "Rebroadcast of Solana transaction 5abc failed: refused.",
+    "Solana transaction 5abc was not sent",
+    "An EVM wallet is required for this route",
+    "",
+  ]) {
+    it(`reads nothing from ${JSON.stringify(message)}`, () => {
+      assert.equal(parseSolanaSendFailure(message), null);
+    });
+  }
 });

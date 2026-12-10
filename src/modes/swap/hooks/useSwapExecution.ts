@@ -4,14 +4,12 @@ import { encodeFunctionData, erc20Abi } from "viem";
 import { Trustware } from "src/core";
 import { submitStepReceipt } from "src/core/routes";
 import {
+  routeForSigning,
   sendSignableRoute,
   type BuiltRoute,
   type MaterialRouteChange,
+  type SigningDecision,
 } from "src/core/signTimeRoute";
-import {
-  prepareConfirmedSend,
-  type PAYMENT_INITIATED,
-} from "src/widget/lib/confirmedSend";
 import {
   trackIntent,
   type ReceiptDeliveryOutcome,
@@ -25,6 +23,7 @@ import {
   waitForApprovalConfirmation,
 } from "src/core/tx";
 import { getEVMAllowance } from "src/core/sdkRpc";
+import { parseSolanaSendFailure } from "src/wallets/solanaBroadcast";
 import { needsErc20Approval } from "src/widget/helpers/chainHelpers";
 import { plannedErc20Approvals } from "src/widget/helpers/plannedApprovals";
 import { isNativeTokenAddress, normalizeChainType } from "src/utils/chains";
@@ -33,23 +32,6 @@ import type { SwapTxStatus } from "../types";
 
 // How long to avoid the SA path after a transient failure before retrying.
 const SA_COOLDOWN_MS = 30_000;
-
-// The API returns snake_case but Transaction type is camelCase — normalize both forms.
-function normalizeTx(raw: Transaction): Transaction {
-  const r = raw as unknown as Record<string, unknown>;
-  return {
-    ...raw,
-    sourceTxHash:
-      (r.sourceTxHash as string) || (r.source_tx_hash as string) || "",
-    destTxHash: (r.destTxHash as string) || (r.dest_tx_hash as string) || "",
-    fromChainTxUrl:
-      (r.fromChainTxUrl as string) ||
-      (r.from_chain_tx_url as string) ||
-      undefined,
-    toChainTxUrl:
-      (r.toChainTxUrl as string) || (r.to_chain_tx_url as string) || undefined,
-  };
-}
 
 export type AllowanceStatus = "unknown" | "checking" | "needed" | "sufficient";
 
@@ -146,8 +128,7 @@ export function useSwapExecution(fromChain: ChainDef | null) {
       void trackIntent(receipt, {
         signal: controller.signal,
         receiptDelivery,
-        onUpdate: (raw) => {
-          const tx = normalizeTx(raw);
+        onUpdate: (tx) => {
           setState((p) => ({
             ...p,
             pollingTx: tx,
@@ -258,8 +239,6 @@ export function useSwapExecution(fromChain: ChainDef | null) {
         rebuilt: BuiltRoute,
         change: MaterialRouteChange
       ) => void,
-      /** Something is about to be sent: report `payment_initiated` here. */
-      onSendStarting: (event: typeof PAYMENT_INITIATED) => void,
       /** The route's `expiresAt` passed before it was sent. Nothing was
        *  sent; the caller fetches a new quote. */
       onRouteExpired: () => void
@@ -286,9 +265,9 @@ export function useSwapExecution(fromChain: ChainDef | null) {
 
       // Rebuilds a Solana route right before signing; its blockhash may
       // have expired while the user read the review screen.
-      let decision: Awaited<ReturnType<typeof prepareConfirmedSend>>;
+      let decision: SigningDecision;
       try {
-        decision = await prepareConfirmedSend(reviewed, onSendStarting);
+        decision = await routeForSigning(reviewed);
       } catch (err) {
         const msg = mapTxError(err);
         setState((p) => ({
@@ -686,7 +665,7 @@ export function useSwapExecution(fromChain: ChainDef | null) {
   return { ...state, execute, reset, checkAllowance, resetSmartAccountFailure };
 }
 
-function mapTxError(err: unknown): string {
+export function mapTxError(err: unknown): string {
   if (!err) return "Transaction failed. Please try again.";
   const rec = err as Record<string, unknown>;
   if (rec?.code === 4001) return "Transaction cancelled in wallet.";
@@ -696,6 +675,9 @@ function mapTxError(err: unknown): string {
       : typeof err === "string"
         ? err
         : String(err);
+  // The error screen's mapError reads the Solana send loop's failures by
+  // their exact text, so they must reach it whole, never truncated.
+  if (parseSolanaSendFailure(msg) !== null) return msg;
   const lower = msg.toLowerCase();
   if (
     lower.includes("user rejected") ||

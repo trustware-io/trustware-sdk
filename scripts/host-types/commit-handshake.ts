@@ -3,8 +3,8 @@
 // Each @ts-expect-error is a misuse the types must keep refusing.
 import {
   ReceiptCommitError,
+  ResponseShapeError,
   RouteExpiredError,
-  RouteResponseError,
   Trustware,
   type BuildRouteBody,
 } from "@trustware/sdk";
@@ -31,9 +31,12 @@ export async function buildOrExplain(): Promise<string | null> {
     await Trustware.buildRoute(request);
     return null;
   } catch (err) {
-    if (err instanceof RouteResponseError) {
-      const field: "expiresAt" | "Date" = err.field;
-      return field;
+    if (err instanceof ResponseShapeError) {
+      const source: string = err.source;
+      const received: unknown = err.received;
+      void source;
+      void received;
+      return err.field;
     }
     throw err;
   }

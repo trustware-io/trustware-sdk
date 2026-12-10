@@ -431,6 +431,48 @@ replaces an EVM transaction (EIP-1193 wallets). `getStatus` can report
 `"expired"`, which is terminal. Treat any status you don't recognize as
 not finished, and keep polling.
 
+### API version and field names
+
+The SDK calls the Trustware API at `/api/v2`, where every JSON field is
+camelCase, and the types it returns follow. If you read these off the objects
+the SDK returns, rename them:
+
+| Object                        | Before                                                    | Now                                           |
+| ----------------------------- | --------------------------------------------------------- | --------------------------------------------- |
+| `Transaction`                 | `origin_eoa`                                              | `originEoa`                                   |
+| `Transaction`                 | `landed_amount_verified`                                  | `landedAmountVerified`                        |
+| `WalletAddressBalanceWrapper` | `chain_id`                                                | `chainId`                                     |
+| `BalanceRow`                  | `chain_key`                                               | `chainKey`                                    |
+| `SponsorshipApproval`         | `client_id`, `call_data_hash`, `valid_until` and the rest | `clientId`, `callDataHash`, `validUntil`, ... |
+
+`Transaction` and its `steps` carry only the fields their types name; the raw
+snake_case keys that used to ride along are gone. `submitReceipt` resolves to
+`{ ok, transactionId, sourceTxHash }` and `submitStepReceipt` to
+`{ ok, step }`.
+
+A response that breaks the contract (a missing `status`, a balance row
+without `chainKey`, a route with no `expiresAt` or `Date` header) throws a
+`ResponseShapeError` instead of returning a partial object. It names what
+was being read (`source`), the field at fault (`field`) and what arrived in
+its place (`received`). Retrying won't help, so report it rather than retry.
+
+```ts
+import { ResponseShapeError } from "@trustware/sdk";
+
+try {
+  await Trustware.getStatus(intentId);
+} catch (err) {
+  if (!(err instanceof ResponseShapeError)) throw err;
+  // e.g. source "GET /route-intent/{id}/status", field "status"
+  reportBug({ source: err.source, field: err.field });
+}
+```
+
+`ResponseShapeError` replaces `RouteResponseError`, which earlier releases
+threw for a route's missing or malformed `expiresAt` or `Date` header. If you
+check `instanceof RouteResponseError`, check `ResponseShapeError` instead; its
+`field` is still `"expiresAt"` or `"Date"` for those cases.
+
 See [docs.trustware.io](https://docs.trustware.io) for the full headless flow.
 
 ## Common Config Examples
@@ -501,7 +543,7 @@ Trustware.setDestinationAddress("0xDestination...");
 - `getStatus`, `pollStatus` — read a transaction through to a terminal state.
 - `getBalances`, `getBalancesByAddress`, `getBalancesByAddressStream`.
 - `useChains`, `useTokens` — React hooks over the chain and token registries.
-- `validateAddressForChain`, `validateRouteAddresses` — check addresses before you spend a request.
+- `validateAddressForChain`, `validateRouteAddresses` — check addresses yourself, before you spend a request.
 
 There is no `getQuote`: the estimate is part of the route, on
 `route.route?.estimate` and `route.finalExchangeRate`.
@@ -514,8 +556,13 @@ whose fees exceed what it delivers, throwing a `RouteError` with code
 An address the backend cannot accept on its chain (wrong EIP-55 checksum, not a
 Solana public key) comes back as a 400 `RouteError` with code `invalid_address`
 and one `rejected` provider outcome per provider. No provider was called; fix
-the request rather than retry it. `validateRouteAddresses` catches the same
-cases client-side before the request is spent.
+the request rather than retry it. Each outcome's `message` names the field it
+refused (`rejected fromAddress: ...` or `rejected toAddress: ...`), and
+`parseRouteError(error).rejectedField` reads it for you.
+
+`buildRoute` does not check `fromAddress` or `toAddress` itself: the API's
+verdict is the one you get. Call `validateRouteAddresses` first if you want
+those cases caught before the request is spent.
 
 ### Provider Context
 

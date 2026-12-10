@@ -10,7 +10,7 @@ import {
 } from "./defaults";
 import { DEFAULT_FEATURE_FLAGS, DEFAULT_RETRY_CONFIG } from "../types/config";
 import { resolveRouteRefreshMs } from "./routeRefresh";
-import { validateAddressForChain } from "src";
+import { validateAddressForChain } from "src/validation/address";
 import { TrustwareError } from "src/errors/TrustwareError";
 import { TrustwareErrorCode } from "src/errors/errorCodes";
 // import { getUniversalConnector } from "./walletconnect";
@@ -198,8 +198,6 @@ export function resolveConfig(
     balanceStreaming:
       input.features?.balanceStreaming ??
       DEFAULT_FEATURE_FLAGS.balanceStreaming,
-    shouldAllowGA4:
-      input.features?.shouldAllowGA4 ?? DEFAULT_FEATURE_FLAGS.shouldAllowGA4,
     // Always mirrors the canonical `mode`, however the caller set it (new `mode` field
     // or the deprecated `features.swapMode` flag).
     swapMode: mode === "swap",
