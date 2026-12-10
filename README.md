@@ -647,6 +647,39 @@ const config = {
 - `retriesExhausted: true` — the response carried no usable timing, so there was
   nothing to retry against.
 
+## Upgrading from 1.x to 2.0
+
+These changes can break a 1.x integration. TypeScript flags the removed
+names; the `buildRoute` changes in 3 and 4 show up only at runtime.
+
+1. **No Google Analytics.** The widget no longer loads Google Tag Manager or
+   sends the `payment_initiated`, `payment_completed` and
+   `token_approval_initiated` GA4 events. Delete `features.shouldAllowGA4`
+   from your config, and stop importing `GTM_ID`, which `@trustware/sdk` and
+   `@trustware/sdk/constants` no longer export. In plain JavaScript the old
+   flag is ignored. `config.onEvent` is unchanged.
+2. **`RouteResponseError` is now `ResponseShapeError`.** Both
+   `@trustware/sdk` and `@trustware/sdk/core` export it. Change
+   `instanceof RouteResponseError` to `instanceof ResponseShapeError`; for a
+   route's bad `expiresAt` or `Date` header, `field` is still `"expiresAt"`
+   or `"Date"`. It is also what any other malformed response throws (see
+   [API version and field names](#api-version-and-field-names)).
+3. **`buildRoute` no longer checks addresses before the request.** In 1.x a
+   malformed `fromAddress` or `toAddress` threw a plain `Error` without a
+   request. Now the API refuses it with a 400 `RouteError` whose `code` is
+   `"invalid_address"` (`err.isInvalidAddress` is true, and
+   `parseRouteError(err).rejectedField` names the field). Call
+   `validateRouteAddresses` first if you want to catch it before the request.
+4. **No Bitcoin address validation.** `validateBtcAddress` is no longer
+   exported, and `validateRouteAddresses` no longer takes `refundAddress`.
+   `buildRoute` no longer requires or checks a refund address for a Bitcoin
+   source; it sends `refundAddress` as given. For a Bitcoin chain,
+   `validateAddressForChain` answers "Unsupported or unknown chain type."
+5. **`/api/v2` field names.** The SDK calls `/api/v2`, and the objects it
+   returns use its camelCase names (`Transaction.originEoa`, not
+   `origin_eoa`). The table under
+   [API version and field names](#api-version-and-field-names) lists them.
+
 ## Docs
 
 Full API reference, integration guides, and examples live at
