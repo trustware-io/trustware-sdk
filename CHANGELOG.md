@@ -5,6 +5,76 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-11
+
+
+### Added
+
+- Remove Google Analytics and Tag Manager from the SDK
+- Replace RouteResponseError with ResponseShapeError (BVT-450)
+- Use both accounts of a wallet that has one per chain family
+- Pair MetaMask with MetaMask (Solana) in swap mode
+
+
+### Changed
+
+- Keep the companion wallet code out of the public API
+
+
+### Fixed
+
+- Validate v2 bodies strictly where CodeRabbit found gaps (BVT-450)
+- Sell only from the connected wallet's chain family in swap mode
+- Show why a Solana send failed instead of "Something Went Wrong"
+- Keep tracking a recorded transaction past 5 minutes
+- Keep "Connect an EVM wallet" clickable before a recipient is entered
+- Name the address the API refused in an invalid_address error
+- Let the API judge a route's addresses in buildRoute
+- Measure the recorded tracking deadline from the start
+- Map a Solana send failure before the wallet-rejection rule
+- Remove Bitcoin address validation
+- Keep the selected token until a streamed balance load completes
+- Don't connect a companion after the connection changed
+- Don't review a route held for another sender or recipient
+- Keep the selected token through a balance load that found nothing
+- Test the one-request-at-a-time rule for the companion switch
+- Do not open a review for an address the user has replaced
+- Leave no half-adopted wallet when a companion switch fails
+- Update the latest fetch params at commit
+- Price sponsored user operations at the bundler's suggested fees
+- Share one copy of each module across entry points (BVT-494)
+
+
+### Internal
+
+- Cover a JSON string and truncated JSON receipt body (BVT-450)
+- Record the burner-wallet test rulings in CLAUDE.md
+- Record the ruling that swap mode never hides chains
+- Record the ruling that the API judges route addresses
+- Record the ruling that the SDK validates no Bitcoin addresses
+- Record the ruling that a two-family wallet uses both accounts
+- Record the ruling that MetaMask's two accounts are paired too
+- Record the ruling that the companion wallet code is internal
+- Measure Account Kit's estimate and cover a failed gas price read on a paymaster retry
+- Add a 1.x to 2.0 upgrade section to the README
+
+
+### Other
+
+- Move the SDK to /api/v2 and parse its camelCase route-intent bodies (BVT-450)
+- Parse the camelCase balance bodies of /api/v2 (BVT-450)
+- Read priceUsd from the v2 price endpoints (BVT-450)
+- Use the real Base USDC address in the v2 test fixtures
+- Send fromAmountUsd on the route requests (BVT-450)
+- Document the /api/v2 move and the renamed public fields (BVT-450)
+- Build the price query with URLSearchParams (BVT-450)
+- Rename SponsorshipApproval's fields to the v2 names (BVT-450)
+- Remove the X-API-Version request header (BVT-450)
+- Run unit tests and bundle size budgets in CI
+- Record the ruling to replace RouteResponseError with ResponseShapeError (BVT-450)
+- Revert "fix: keep "Connect an EVM wallet" clickable before a recipient is entered"
+- Revert "fix: sell only from the connected wallet's chain family in swap mode"
+
 ## [1.1.19] - 2026-11-16
 
 
