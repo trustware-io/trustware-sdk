@@ -7,7 +7,13 @@ import type { UserOpReceiptReport } from "../core/receipt";
 import { assertRouteNotExpired } from "../core/routeExpiry";
 import type { BuildRouteResult } from "../types";
 import { createTrustwareSmartAccountClient } from "./client";
-import { isPaymasterUnavailable, extractFeeRequirement } from "./fee-utils";
+import {
+  isPaymasterUnavailable,
+  extractFeeRequirement,
+  fetchSuggestedUserOperationFees,
+  type BundlerRequest,
+  type UserOperationFees,
+} from "./fee-utils";
 import {
   PERMIT2,
   randomPermit2Nonce,
@@ -135,8 +141,6 @@ export type SendRouteAsUserOperationResult = {
  *  the caller can show an explorer link. The commit doesn't wait for it. */
 export const USER_OP_INCLUSION_WAIT_MS = 45_000;
 const USER_OP_INCLUSION_POLL_MS = 3_000;
-
-type BundlerRequest = (method: string, params?: unknown[]) => Promise<unknown>;
 
 /** Time source for the inclusion wait; tests drive it virtually. */
 export type InclusionClock = {
@@ -491,39 +495,14 @@ export async function sendRouteAsUserOperation(
   const bundlerReq: BundlerRequest = (method, params = []) =>
     (client as unknown as BundlerClient).request({ method, params });
 
-  // Fetch the fast-tier fee from rundler right before each send attempt so we always
-  // use fresh fees (base fee moves block-to-block on L2). Alchemy explicitly recommends
-  // calling this before every eth_sendUserOperation — stale fees are the primary cause
-  // of pool-accept / builder-reject ghost UOs. Fast tier: 2× base fee, 1.5× priority.
-  // Returns undefined on failure so callers fall back to Account Kit's own estimation.
-  type GasTier = { maxFeePerGas: string; maxPriorityFeePerGas: string };
-  const fetchFreshFees = async (): Promise<
-    { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | undefined
-  > => {
-    try {
-      const gasPrice = (await bundlerReq(
-        "rundler_getUserOperationGasPrice"
-      )) as { slow?: GasTier; standard?: GasTier; fast?: GasTier } | null;
-      const tier = gasPrice?.fast ?? gasPrice?.standard ?? gasPrice?.slow;
-      if (tier?.maxFeePerGas && tier?.maxPriorityFeePerGas) {
-        return {
-          maxFeePerGas: BigInt(tier.maxFeePerGas) * 2n,
-          maxPriorityFeePerGas: BigInt(tier.maxPriorityFeePerGas) * 2n,
-        };
-      }
-    } catch {
-      /* non-fatal */
-    }
-    return undefined;
-  };
-
   // Send loop (max 5 attempts). Handles:
   //   1. -32602 "replacement underpriced": a prior UO is stuck in the mempool with the same nonce.
   //      Bundler requires >110% of the stuck op's fees. We use 112% to clear the floor.
   //   2. -32000 "precheck failed: maxFeePerGas must be at least X": exact bundler floor.
   //      We use 101% (tiny rounding buffer only).
   //   3. PAYMASTER_UNAVAILABLE: transient sign pipeline timeout — retry after 2s, fresh fees.
-  // Gas price is re-fetched fresh on every non-fee-error attempt (Alchemy's recommendation).
+  // Every attempt that doesn't follow a fee rejection is priced at the bundler's
+  // suggested fees, asked for right before it (the base fee moves block to block).
   let result: Awaited<ReturnType<typeof client.sendUserOperation>>;
   let nextFee: { maxFee: bigint; maxPriority: bigint } | null = null;
   let lastErr: unknown;
@@ -531,32 +510,25 @@ export async function sendRouteAsUserOperation(
     // Permit2 prompts and paymaster retries can take minutes; an expired
     // route is never handed to the bundler.
     assertRouteNotExpired(route);
+    let fees: UserOperationFees;
+    if (nextFee !== null) {
+      // The last attempt was a fee rejection. Use the fees worked out from it.
+      fees = {
+        maxFeePerGas: nextFee.maxFee,
+        maxPriorityFeePerGas: nextFee.maxPriority,
+      };
+    } else {
+      // First attempt or paymaster retry. A failure here ends the send, with
+      // nothing sent: Account Kit's own estimate is below the bundler's
+      // minimum on Base, so there is no price to fall back to.
+      fees = await fetchSuggestedUserOperationFees(bundlerReq);
+      console.debug(`[send] attempt ${attempt} suggested fees`, {
+        maxFeePerGas: fees.maxFeePerGas.toString(),
+        maxPriorityFeePerGas: fees.maxPriorityFeePerGas.toString(),
+      });
+    }
     try {
-      let feeOverrides:
-        { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | undefined;
-      if (nextFee !== null) {
-        // Fee error on last attempt — use the calculated required fee directly.
-        feeOverrides = {
-          maxFeePerGas: nextFee.maxFee,
-          maxPriorityFeePerGas: nextFee.maxPriority,
-        };
-      } else {
-        // First attempt or paymaster retry — fetch fresh fees from the bundler.
-        feeOverrides = await fetchFreshFees();
-        console.debug(
-          `[send] attempt ${attempt} fresh fees`,
-          feeOverrides
-            ? {
-                maxFeePerGas: feeOverrides.maxFeePerGas.toString(),
-                maxPriorityFeePerGas:
-                  feeOverrides.maxPriorityFeePerGas.toString(),
-              }
-            : "unavailable — using AK estimation"
-        );
-      }
-      const overrides = feeOverrides
-        ? { ...baseOverrides, ...feeOverrides }
-        : baseOverrides;
+      const overrides = { ...baseOverrides, ...fees };
       result = await client.sendUserOperation({ uo: batch, overrides });
       lastErr = null;
       break;

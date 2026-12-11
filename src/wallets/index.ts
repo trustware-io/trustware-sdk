@@ -1,6 +1,15 @@
 export * from "./bridges";
 export * from "./connect";
-export * from "./manager";
+// Named, not `export *`: manager.ts also exports what only the SDK's own
+// wallet code may call (replaceConnectedExtensionWallet).
+export {
+  walletManager,
+  useWireDetectionIntoManager,
+  useWalletConnectConnect,
+  useWalletInfo,
+  useWalletExternalDisconnect,
+  type WalletSnapshot,
+} from "./manager";
 export * from "./adapters";
 export * from "./solana";
 export {

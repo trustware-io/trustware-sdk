@@ -431,6 +431,48 @@ replaces an EVM transaction (EIP-1193 wallets). `getStatus` can report
 `"expired"`, which is terminal. Treat any status you don't recognize as
 not finished, and keep polling.
 
+### API version and field names
+
+The SDK calls the Trustware API at `/api/v2`, where every JSON field is
+camelCase, and the types it returns follow. If you read these off the objects
+the SDK returns, rename them:
+
+| Object                        | Before                                                    | Now                                           |
+| ----------------------------- | --------------------------------------------------------- | --------------------------------------------- |
+| `Transaction`                 | `origin_eoa`                                              | `originEoa`                                   |
+| `Transaction`                 | `landed_amount_verified`                                  | `landedAmountVerified`                        |
+| `WalletAddressBalanceWrapper` | `chain_id`                                                | `chainId`                                     |
+| `BalanceRow`                  | `chain_key`                                               | `chainKey`                                    |
+| `SponsorshipApproval`         | `client_id`, `call_data_hash`, `valid_until` and the rest | `clientId`, `callDataHash`, `validUntil`, ... |
+
+`Transaction` and its `steps` carry only the fields their types name; the raw
+snake_case keys that used to ride along are gone. `submitReceipt` resolves to
+`{ ok, transactionId, sourceTxHash }` and `submitStepReceipt` to
+`{ ok, step }`.
+
+A response that breaks the contract (a missing `status`, a balance row
+without `chainKey`, a route with no `expiresAt` or `Date` header) throws a
+`ResponseShapeError` instead of returning a partial object. It names what
+was being read (`source`), the field at fault (`field`) and what arrived in
+its place (`received`). Retrying won't help, so report it rather than retry.
+
+```ts
+import { ResponseShapeError } from "@trustware/sdk";
+
+try {
+  await Trustware.getStatus(intentId);
+} catch (err) {
+  if (!(err instanceof ResponseShapeError)) throw err;
+  // e.g. source "GET /route-intent/{id}/status", field "status"
+  reportBug({ source: err.source, field: err.field });
+}
+```
+
+`ResponseShapeError` replaces `RouteResponseError`, which earlier releases
+threw for a route's missing or malformed `expiresAt` or `Date` header. If you
+check `instanceof RouteResponseError`, check `ResponseShapeError` instead; its
+`field` is still `"expiresAt"` or `"Date"` for those cases.
+
 See [docs.trustware.io](https://docs.trustware.io) for the full headless flow.
 
 ## Common Config Examples
@@ -501,7 +543,7 @@ Trustware.setDestinationAddress("0xDestination...");
 - `getStatus`, `pollStatus` — read a transaction through to a terminal state.
 - `getBalances`, `getBalancesByAddress`, `getBalancesByAddressStream`.
 - `useChains`, `useTokens` — React hooks over the chain and token registries.
-- `validateAddressForChain`, `validateRouteAddresses` — check addresses before you spend a request.
+- `validateAddressForChain`, `validateRouteAddresses` — check addresses yourself, before you spend a request.
 
 There is no `getQuote`: the estimate is part of the route, on
 `route.route?.estimate` and `route.finalExchangeRate`.
@@ -514,8 +556,13 @@ whose fees exceed what it delivers, throwing a `RouteError` with code
 An address the backend cannot accept on its chain (wrong EIP-55 checksum, not a
 Solana public key) comes back as a 400 `RouteError` with code `invalid_address`
 and one `rejected` provider outcome per provider. No provider was called; fix
-the request rather than retry it. `validateRouteAddresses` catches the same
-cases client-side before the request is spent.
+the request rather than retry it. Each outcome's `message` names the field it
+refused (`rejected fromAddress: ...` or `rejected toAddress: ...`), and
+`parseRouteError(error).rejectedField` reads it for you.
+
+`buildRoute` does not check `fromAddress` or `toAddress` itself: the API's
+verdict is the one you get. Call `validateRouteAddresses` first if you want
+those cases caught before the request is spent.
 
 ### Provider Context
 
@@ -599,6 +646,39 @@ const config = {
   come back instead of leaving them on a spinner.
 - `retriesExhausted: true` — the response carried no usable timing, so there was
   nothing to retry against.
+
+## Upgrading from 1.x to 2.0
+
+These changes can break a 1.x integration. TypeScript flags the removed
+names; the `buildRoute` changes in 3 and 4 show up only at runtime.
+
+1. **No Google Analytics.** The widget no longer loads Google Tag Manager or
+   sends the `payment_initiated`, `payment_completed` and
+   `token_approval_initiated` GA4 events. Delete `features.shouldAllowGA4`
+   from your config, and stop importing `GTM_ID`, which `@trustware/sdk` and
+   `@trustware/sdk/constants` no longer export. In plain JavaScript the old
+   flag is ignored. `config.onEvent` is unchanged.
+2. **`RouteResponseError` is now `ResponseShapeError`.** Both
+   `@trustware/sdk` and `@trustware/sdk/core` export it. Change
+   `instanceof RouteResponseError` to `instanceof ResponseShapeError`; for a
+   route's bad `expiresAt` or `Date` header, `field` is still `"expiresAt"`
+   or `"Date"`. It is also what any other malformed response throws (see
+   [API version and field names](#api-version-and-field-names)).
+3. **`buildRoute` no longer checks addresses before the request.** In 1.x a
+   malformed `fromAddress` or `toAddress` threw a plain `Error` without a
+   request. Now the API refuses it with a 400 `RouteError` whose `code` is
+   `"invalid_address"` (`err.isInvalidAddress` is true, and
+   `parseRouteError(err).rejectedField` names the field). Call
+   `validateRouteAddresses` first if you want to catch it before the request.
+4. **No Bitcoin address validation.** `validateBtcAddress` is no longer
+   exported, and `validateRouteAddresses` no longer takes `refundAddress`.
+   `buildRoute` no longer requires or checks a refund address for a Bitcoin
+   source; it sends `refundAddress` as given. For a Bitcoin chain,
+   `validateAddressForChain` answers "Unsupported or unknown chain type."
+5. **`/api/v2` field names.** The SDK calls `/api/v2`, and the objects it
+   returns use its camelCase names (`Transaction.originEoa`, not
+   `origin_eoa`). The table under
+   [API version and field names](#api-version-and-field-names) lists them.
 
 ## Docs
 

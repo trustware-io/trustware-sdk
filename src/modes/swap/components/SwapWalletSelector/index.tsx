@@ -2,7 +2,7 @@ import React from "react";
 import { useIsMobile } from "src/wallets/detect";
 import SwapWalletSelectorMobile from "./SwapWalletSelectorMobile";
 import { SwapWalletSelectorDesktop } from "./SwapWalletSelectorDesktop";
-import { DetectedWallet, WalletInterFaceAPI } from "src";
+import type { DetectedWallet, WalletInterFaceAPI } from "src/types";
 import { WalletStatus } from "src/widget/state/deposit/types";
 interface SwapWalletSelectorProps {
   walletStatus: WalletStatus;

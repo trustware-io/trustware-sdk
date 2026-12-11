@@ -38,14 +38,20 @@ describe("submitReceipt", () => {
   it("commits the tx hash, keyed by it, and returns the data", async () => {
     const requests = answer(
       200,
-      JSON.stringify({ data: { ok: true, transaction_id: "tx-1" } })
+      JSON.stringify({
+        data: { ok: true, transactionId: "tx-1", sourceTxHash: TX_HASH },
+      })
     );
     const data = await submitReceipt(INTENT, TX_HASH);
-    assert.deepEqual(data, { ok: true, transaction_id: "tx-1" });
+    assert.deepEqual(data, {
+      ok: true,
+      transactionId: "tx-1",
+      sourceTxHash: TX_HASH,
+    });
     assert.equal(requests.length, 1);
     assert.equal(
       requests[0].url,
-      `https://api.trustware.io/api/v1/route-intent/${INTENT}/receipt`
+      `https://api.trustware.io/api/v2/route-intent/${INTENT}/receipt`
     );
     assert.equal(requests[0].init.method, "POST");
     assert.equal(
@@ -109,6 +115,25 @@ describe("submitReceipt", () => {
       return true;
     });
   });
+
+  for (const [body, says] of [
+    ["null", 'field "body" must be an object, received null'],
+    ["[]", 'field "body" must be an object, received []'],
+    ['"ok"', 'field "body" must be an object, received "ok"'],
+    [
+      "<html>ok</html>",
+      'field "body" must be JSON, received "<html>ok</html>"',
+    ],
+    ['{"data":', 'field "body" must be JSON, received "{\\"data\\":"'],
+  ] as const) {
+    it(`refuses a 200 whose body is ${body}`, async () => {
+      answer(200, body);
+      await assert.rejects(submitReceipt(INTENT, TX_HASH), {
+        name: "ResponseShapeError",
+        message: `POST /route-intent/{id}/receipt: ${says}`,
+      });
+    });
+  }
 
   it("falls back to the status line for a body that isn't JSON", async () => {
     globalThis.fetch = (async () =>

@@ -3,8 +3,8 @@ export { Trustware, TrustwareCore } from "./core";
 export { RateLimitError } from "./core/http";
 export {
   ReceiptCommitError,
+  ResponseShapeError,
   RouteExpiredError,
-  RouteResponseError,
 } from "./core";
 export {
   RouteError,

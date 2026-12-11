@@ -47,12 +47,13 @@ import {
   normalizeChainKey,
   normalizeChainType,
 } from "src/utils/chains";
-import { useTrustwareConfig, useGTMTracker } from "src/hooks";
+import { useTrustwareConfig } from "src/hooks";
 import { useTrustware } from "src/provider";
 import { useSwapRoute } from "./hooks/useSwapRoute";
 import { useSwapExecution } from "./hooks/useSwapExecution";
+import { useCompanionWallet } from "./hooks/useCompanionWallet";
 import { findWalletBalanceRow } from "./walletBalance";
-import { buildSwapPaymentParams, claimAttemptOnce } from "./analytics";
+import { routeIsForAddresses } from "./routeAddresses";
 import { useForex } from "./hooks/useForex";
 import { SwapTokenSelect } from "./components/SwapTokenSelect";
 import { VaultDiscovery } from "./components/VaultDiscovery";
@@ -125,7 +126,6 @@ function validateDestAddress(address: string, chainType: string): boolean {
   if (t === "evm") return /^0x[0-9a-fA-F]{40}$/.test(a);
   if (t === "solana") return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a);
   if (t === "cosmos") return /^[a-z]+1[a-z0-9]{38,58}$/.test(a);
-  if (t === "bitcoin") return /^(1|3|bc1)[a-zA-Z0-9]{24,90}$/.test(a);
   if (t === "sui") return /^0x[0-9a-fA-F]{64}$/.test(a);
   return a.length > 0;
 }
@@ -300,15 +300,6 @@ export function SwapMode({
   const currencyDropdownRef = useRef<HTMLDivElement>(null);
 
   const { emitEvent } = useTrustware();
-
-  // GA4 payment events. The container itself is loaded by WidgetAnalytics at
-  // the widget root — this is an event-only consumer, so it uses the tracker
-  // rather than useGTM (see src/hooks/useGTM.ts on the single-owner contract).
-  // trackEvent is inert until that container initializes, which is also how
-  // features.shouldAllowGA4 = false ends up emitting nothing.
-  const { trackEvent } = useGTMTracker();
-  const initiatedAttemptRef = useRef<object | null>(null);
-  const completedAttemptRef = useRef<object | null>(null);
 
   // Read feature flags and theme from config
   const {
@@ -744,6 +735,14 @@ export function SwapMode({
     !!fromChainType && !!toChainType && fromChainType !== toChainType;
   const isValidDestAddress =
     !needsDestAddress || validateDestAddress(destAddress, toChainType ?? "");
+  const companion = useCompanionWallet({
+    walletAddress,
+    fromFamily: fromChainType,
+    toFamily: toChainType,
+  });
+  // The sell chain needs the wallet's other account: no quote is fetched
+  // for the account that can't send.
+  const awaitingCompanionSender = companion.sender.kind !== "not_needed";
 
   const handleReview = useCallback(async () => {
     if (
@@ -758,8 +757,18 @@ export function SwapMode({
       return;
     }
 
-    // Route already fresh — navigate immediately
-    if (route.data) {
+    const toAddress = needsDestAddress ? destAddress.trim() : walletAddress;
+
+    // Route already fresh — navigate immediately. A route held for another
+    // sender or recipient is not fresh: its replacement is still waiting on
+    // the auto-fetch debounce, so it is fetched below instead.
+    if (
+      route.built &&
+      routeIsForAddresses(route.built.request, {
+        fromAddress: walletAddress,
+        toAddress,
+      })
+    ) {
       setStage("review");
       return;
     }
@@ -777,11 +786,25 @@ export function SwapMode({
       toChain,
       amount: tokenAmountStr,
       walletAddress,
-      toAddress: needsDestAddress ? destAddress.trim() : walletAddress,
+      toAddress,
       slippage,
       vault: selectedVault ?? undefined,
     });
-    if (result) setStage("review");
+    // The sender or the recipient can change while this fetch is out, and
+    // the quote for the new address still waits on the auto-fetch debounce.
+    // The fetched route stays held; only a route for the addresses on the
+    // form now is opened for review.
+    const current = latestFetchParamsRef.current;
+    if (
+      result &&
+      current &&
+      routeIsForAddresses(result.request, {
+        fromAddress: current.walletAddress,
+        toAddress: current.toAddress ?? current.walletAddress,
+      })
+    ) {
+      setStage("review");
+    }
   }, [
     fromToken,
     fromChain,
@@ -809,18 +832,6 @@ export function SwapMode({
     const reviewed = route.built;
     if (!reviewed) return;
 
-    // Snapshot the pair now: the completion callback fires minutes later, and
-    // the swap that completed is the one the user confirmed here, not whatever
-    // is selected by then. Destination comes from swap's own toChain/toToken —
-    // swap mode has no config.routes to read.
-    const paymentParams = buildSwapPaymentParams({
-      fromChain,
-      fromToken,
-      toChain,
-      toToken,
-      domain: window.origin,
-    });
-
     // The route the user just confirmed is the one sent. A quote refresh
     // still in flight is dropped, and none starts until the user is back on
     // a quote-facing stage.
@@ -842,15 +853,6 @@ export function SwapMode({
       walletAddress ?? undefined,
       maxApproval,
       () => {
-        // useSwapExecution calls this from exactly one place: the
-        // tx.status === "success" branch of its poll loop, after clearPolling()
-        // has aborted further polls. The attempt guard covers what that does
-        // not: a late poll from a superseded attempt resolving into this
-        // closure. A genuine retry always rebuilds the route (the error
-        // screen's only exit clears it), so it is a new object and reports.
-        if (claimAttemptOnce(completedAttemptRef, reviewed.result)) {
-          trackEvent("payment_completed", paymentParams);
-        }
         setCompletedAt(new Date());
         setStage("success");
       },
@@ -859,15 +861,6 @@ export function SwapMode({
         route.adoptRebuiltRoute(rebuilt);
         setRouteChangeNotice({ route: rebuilt, change });
         setStage("review");
-      },
-      (event) => {
-        // One event per send. A confirm that goes back to review sends
-        // nothing, so it reports nothing. handleExecute is re-entrant for as
-        // long as it takes the "processing" stage to unmount the Swap
-        // button, so a double-tap would otherwise count the same route twice.
-        if (claimAttemptOnce(initiatedAttemptRef, reviewed.result)) {
-          trackEvent(event, paymentParams);
-        }
       },
       () => {
         // Expired before it was sent: back to review with a fresh quote,
@@ -878,17 +871,7 @@ export function SwapMode({
         }
       }
     );
-  }, [
-    route,
-    execution,
-    fromChain,
-    fromToken,
-    toChain,
-    toToken,
-    walletAddress,
-    maxApproval,
-    trackEvent,
-  ]);
+  }, [route, execution, fromToken, walletAddress, maxApproval]);
 
   const handleReset = useCallback(() => {
     execution.reset();
@@ -1170,6 +1153,7 @@ export function SwapMode({
     hasAmount &&
     !insufficient &&
     isConnected &&
+    !awaitingCompanionSender &&
     (!needsDestAddress || isValidDestAddress);
 
   // Fall back to token mode when the selected sell token has no USD price.
@@ -1204,6 +1188,22 @@ export function SwapMode({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional one-time reset when the destination chain type switches
     setDestAddress("");
   }, [toChainType]);
+
+  // Offer the companion account's address as the receive address. It fills
+  // an empty field and replaces its own earlier fill, never the user's entry.
+  // Declared after the reset above so its update lands after the reset's.
+  const companionReceiveAddress = companion.receiveAddress;
+  const autoFilledDestRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!needsDestAddress) return;
+    const previousFill = autoFilledDestRef.current;
+    autoFilledDestRef.current = companionReceiveAddress;
+    setDestAddress((current) =>
+      current === "" || current === previousFill
+        ? (companionReceiveAddress ?? "")
+        : current
+    );
+  }, [needsDestAddress, companionReceiveAddress, toChainType]);
 
   // Keep a stable ref to route.fetch so effects don't need it in deps
   const fetchRef = useRef(route.fetch);
@@ -1244,8 +1244,10 @@ export function SwapMode({
     selectedVault,
   ]);
 
-  // Keep a ref with the latest fetch params so the timer can refetch without stale closures
-  useEffect(() => {
+  // Keep a ref with the latest fetch params so the timer can refetch without
+  // stale closures. Updated at commit: handleReview reads it when its fetch
+  // comes back, and that must never see the addresses of the render before.
+  useCommitEffect(() => {
     if (
       !canGetQuote ||
       !fromToken ||
@@ -2638,24 +2640,34 @@ export function SwapMode({
         ? `Insufficient ${fromToken?.symbol} balance`
         : !isConnected
           ? "Connect Wallet"
-          : needsDestAddress && !isValidDestAddress
-            ? `Enter ${toChain?.networkName ?? "destination"} address`
-            : route.loading
-              ? "Getting quote..."
-              : feesExceedOutput
-                ? "Fees exceed amount received"
-                : "Review";
+          : companion.sender.kind === "switching"
+            ? `Connecting ${companion.sender.walletName}...`
+            : companion.sender.kind === "refused"
+              ? `Connect ${companion.sender.walletName}`
+              : needsDestAddress && !isValidDestAddress
+                ? `Enter ${toChain?.networkName ?? "destination"} address`
+                : route.loading
+                  ? "Getting quote..."
+                  : feesExceedOutput
+                    ? "Fees exceed amount received"
+                    : "Review";
 
   const ctaDisabled =
     !hasTokens ||
     !hasAmount ||
     insufficient ||
-    (isConnected && needsDestAddress && !isValidDestAddress) ||
+    (isConnected && companion.sender.kind === "switching") ||
+    (isConnected &&
+      !awaitingCompanionSender &&
+      needsDestAddress &&
+      !isValidDestAddress) ||
     route.loading ||
     feesExceedOutput;
   const ctaAction = !isConnected
     ? handleConnectAndReview
-    : () => void handleReview();
+    : companion.sender.kind === "refused"
+      ? companion.retrySenderSwitch
+      : () => void handleReview();
 
   const showRateRow = hasTokens && exchangeRate !== null;
 
@@ -3670,7 +3682,22 @@ export function SwapMode({
           </div>
         </div>
 
-        {route.error && !route.loading && (
+        {companion.sender.kind === "refused" && (
+          <p
+            style={{
+              fontSize: fontSize.xs,
+              color: colors.destructive,
+              textAlign: "center",
+              marginTop: spacing[2],
+              padding: `0 ${spacing[3]}`,
+            }}
+          >
+            Selling this token needs {companion.sender.walletName}. Approve the
+            connection in your wallet, then try again.
+          </p>
+        )}
+
+        {route.error && !route.loading && !awaitingCompanionSender && (
           <p
             style={{
               fontSize: fontSize.xs,

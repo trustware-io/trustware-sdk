@@ -3,14 +3,11 @@ import { useCallback, useState } from "react";
 import type { TrackedReceipt } from "../state/deposit/types";
 import { RouteExpiredError } from "../../core/routeExpiry";
 import {
+  routeForSigning,
   sendSignableRoute,
   type BuiltRoute,
   type MaterialRouteChange,
 } from "../../core/signTimeRoute";
-import {
-  prepareConfirmedSend,
-  type PAYMENT_INITIATED,
-} from "../lib/confirmedSend";
 import {
   useDepositForm,
   useDepositNavigation,
@@ -22,6 +19,7 @@ import {
   INVALID_ROUTE_TRANSACTION,
   SOLANA_WALLET_REQUIRED,
 } from "../../core/tx";
+import { parseSolanaSendFailure } from "../../wallets/solanaBroadcast";
 
 /**
  * Transaction submission state
@@ -94,8 +92,6 @@ export function useTransactionSubmit() {
   const submitTransaction = useCallback(
     async (
       reviewed: BuiltRoute,
-      /** Something is about to be sent: report `payment_initiated` here. */
-      onSendStarting: (event: typeof PAYMENT_INITIATED) => void,
       sendOverride?: SendOverride
     ): Promise<SubmitOutcome> => {
       const routeResult = reviewed.result;
@@ -125,7 +121,7 @@ export function useTransactionSubmit() {
       try {
         // Rebuilds a Solana route right before signing; its blockhash may
         // have expired while the user read Confirm Deposit.
-        const decision = await prepareConfirmedSend(reviewed, onSendStarting);
+        const decision = await routeForSigning(reviewed);
         if (decision.kind === "route_changed") {
           setState({ isSubmitting: false, txHash: null, error: null });
           setTransactionStatus("idle");
@@ -261,10 +257,13 @@ export function mapTransactionError(err: unknown): string {
   // error page's mapError recognizes them by their exact text, so they pass
   // through untouched: the substring rules below would turn "on chain X" into
   // switch-network advice.
+  // So do the Solana send loop's failures, whose "on chain" would otherwise
+  // read as a wrong network.
   if (
     msg === EVM_WALLET_REQUIRED ||
     msg === SOLANA_WALLET_REQUIRED ||
-    msg.startsWith(INVALID_ROUTE_TRANSACTION)
+    msg.startsWith(INVALID_ROUTE_TRANSACTION) ||
+    parseSolanaSendFailure(msg) !== null
   ) {
     return msg;
   }

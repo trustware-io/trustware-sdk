@@ -32,9 +32,11 @@ export type IntentTrackingOutcome =
    */
   | ({ kind: "receipt_rejected" } & ReceiptRefusal)
   /**
-   * No terminal status inside TRACKING_TIMEOUT_MS. `recorded` says whether
-   * the backend holds a transaction for the intent: when false, every receipt
-   * attempt failed transiently and the backend is not tracking the swap.
+   * No terminal status in time: inside TRACKING_TIMEOUT_MS while the backend
+   * had no record of the send, or RECORDED_TRACKING_TIMEOUT_MS once it did.
+   * `recorded` says whether the backend holds a transaction for the intent:
+   * when false, every receipt attempt failed transiently and the backend is
+   * not tracking the swap.
    */
   | { kind: "timed_out"; recorded: boolean }
   /**
@@ -47,6 +49,14 @@ export type IntentTrackingOutcome =
   | { kind: "aborted" };
 
 export const TRACKING_TIMEOUT_MS = 5 * 60_000;
+/**
+ * How long tracking runs, from its start, once the backend holds the
+ * transaction: its receipt was recorded, or a status read showed
+ * `submitted` or `bridging`. A bridge can outlast
+ * TRACKING_TIMEOUT_MS while the backend watches it: a Polygon to Base
+ * deposit took about 7.5 min on 2026-12-04.
+ */
+export const RECORDED_TRACKING_TIMEOUT_MS = 60 * 60_000;
 
 const FAST_POLL_MS = 1_500;
 const SLOW_POLL_MS = 2_500;
@@ -328,13 +338,25 @@ export async function runIntentTracking(
     return null;
   };
 
-  const timedOut = clock
-    .sleep(TRACKING_TIMEOUT_MS, stop.signal)
-    .then((): TrackingRunOutcome | null =>
-      stop.signal.aborted
-        ? null
-        : { kind: "timed_out", recorded: receipt.kind === "recorded" }
-    );
+  // A named function, not an inline IIFE: TypeScript would narrow `receipt`
+  // to its initial value inside an IIFE, though the callbacks above change it.
+  const startedAt = clock.now();
+  const deadline = async (): Promise<TrackingRunOutcome | null> => {
+    await clock.sleep(TRACKING_TIMEOUT_MS, stop.signal);
+    if (stop.signal.aborted) return null;
+    if (receipt.kind === "recorded") {
+      // Measured from the start, not from this wake: a browser can fire a
+      // timer late, and the first sleep's lateness must not extend the total.
+      const remainingMs =
+        startedAt + RECORDED_TRACKING_TIMEOUT_MS - clock.now();
+      if (remainingMs > 0) {
+        await clock.sleep(remainingMs, stop.signal);
+        if (stop.signal.aborted) return null;
+      }
+    }
+    return { kind: "timed_out", recorded: receipt.kind === "recorded" };
+  };
+  const timedOut = deadline();
 
   try {
     // A request with no timeout can hang the loop, which is why the deadline

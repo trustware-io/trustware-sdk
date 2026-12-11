@@ -10,6 +10,10 @@ import {
   SOLANA_WALLET_REQUIRED,
 } from "src/core/tx";
 import {
+  parseSolanaSendFailure,
+  type SolanaSendFailure,
+} from "src/wallets/solanaBroadcast";
+import {
   TRACKING_NOT_CONFIRMED,
   TRACKING_RECEIPT_REJECTED,
 } from "./trackingFailure";
@@ -77,7 +81,14 @@ function mapRouteFacts(facts: RouteErrorFacts): MappedError | null {
   // that cannot be valid on its chain. Ahead of everything else, since
   // neither "no route" nor "try again" is true — the request has to change.
   if (facts.rejected) {
-    return INVALID_ADDRESS;
+    switch (facts.rejectedField) {
+      case "fromAddress":
+        return INVALID_SENDER_ADDRESS;
+      case "toAddress":
+        return INVALID_RECIPIENT_ADDRESS;
+      case null:
+        return INVALID_ADDRESS;
+    }
   }
 
   // A provider that never answered is not evidence about the pair — saying "no
@@ -188,11 +199,30 @@ export function mapError(raw: unknown): MappedError {
   return rememberSelfMapped(classifyError(raw, msg), msg);
 }
 
+// Which address the API refused is known only from a RouteError's provider
+// outcomes. Without them (a flattened summary, or an outcome that names no
+// field) the message blames neither side.
 const INVALID_ADDRESS: MappedError = {
   category: "invalid_address",
   title: "Invalid Address",
   message:
+    "An address in this request is not valid for its network. Check the addresses and try again.",
+};
+
+const INVALID_RECIPIENT_ADDRESS: MappedError = {
+  category: "invalid_address",
+  title: "Invalid Address",
+  message:
     "The recipient address is not valid for the selected network. Check the address and try again.",
+};
+
+// The widget sends from the connected wallet, so a refused sender is the
+// wallet being on another network family than the token it would send.
+const INVALID_SENDER_ADDRESS: MappedError = {
+  category: "invalid_address",
+  title: "Wallet Can't Send From This Network",
+  message:
+    "Your connected wallet can't send from the network of the token you picked. Connect a wallet for that network, or pick a token on your wallet's network.",
 };
 
 const DESTINATION_CALL_FAILED: MappedError = {
@@ -221,8 +251,67 @@ const ROUTING_BUSY: MappedError = {
   message: "Routing is busy right now. Please wait a moment and try again.",
 };
 
+const NOT_ENOUGH_SOL: MappedError = {
+  category: "insufficient_funds",
+  title: "Not Enough SOL",
+  message:
+    "Your wallet doesn't have enough SOL to cover this transaction's network fee and rent. Nothing was sent.",
+};
+
+const SIMULATION_REJECTED: MappedError = {
+  category: "transaction_failed",
+  title: "Transaction Not Sent",
+  message:
+    "Solana's simulation rejected this transaction, so nothing was sent. Try again, or try a different amount or token.",
+};
+
+// The first send failed without a simulation verdict: the request never got
+// an answer, or no RPC took the transaction. Nothing is known about the
+// transaction itself, so the message blames neither it nor the amount.
+const SEND_FAILED: MappedError = {
+  category: "transaction_failed",
+  title: "Transaction Not Sent",
+  message: "The transaction couldn't be sent to Solana. Try again in a moment.",
+};
+
+function mapSolanaSendFailure(failure: SolanaSendFailure): MappedError {
+  switch (failure.kind) {
+    case "not_sent":
+      // "insufficient lamports" is the System Program's wording for a fee or
+      // rent the wallet can't pay, and "Transaction simulation failed" is how
+      // a Solana RPC reports a preflight refusal.
+      if (/insufficient (lamports|funds)/i.test(failure.reason)) {
+        return NOT_ENOUGH_SOL;
+      }
+      return /simulation failed/i.test(failure.reason)
+        ? SIMULATION_REJECTED
+        : SEND_FAILED;
+    case "failed_on_chain":
+      return {
+        category: "transaction_failed",
+        title: "Transaction Failed",
+        message:
+          "The transaction ran on Solana and failed, so the swap didn't happen. Only the network fee was charged. Try again.",
+      };
+    case "expired_before_inclusion":
+      return {
+        category: "transaction_failed",
+        title: "Transaction Expired",
+        message:
+          "Solana never included the transaction before it expired, so nothing happened and no fee was charged. Try again.",
+      };
+  }
+}
+
 function classifyError(raw: unknown, msg: string): MappedError {
   const lower = msg.toLowerCase();
+
+  // ── Solana send ───────────────────────────────────────────────────────────
+  // Ahead of every substring rule: these messages carry a base58 signature
+  // and an RPC's own reason text, which can spell "rpc", "gas" or
+  // "cancelled" without meaning it.
+  const solanaFailure = parseSolanaSendFailure(msg);
+  if (solanaFailure) return mapSolanaSendFailure(solanaFailure);
 
   // ── Wallet rejections ──────────────────────────────────────────────────────
   const code = (raw as Record<string, unknown>)?.code;
