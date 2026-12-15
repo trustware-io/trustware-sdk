@@ -445,6 +445,13 @@ the SDK returns, rename them:
 | `BalanceRow`                  | `chain_key`                                               | `chainKey`                                    |
 | `SponsorshipApproval`         | `client_id`, `call_data_hash`, `valid_until` and the rest | `clientId`, `callDataHash`, `validUntil`, ... |
 
+`buildRoute` can return a `sponsorship` hint with three strings, `paymaster`,
+`entryPoint` and `chainId`. Eligibility can change before signing.
+`sendRouteAsUserOperation` requests a signature from
+`POST /paymaster/sponsor-calldata` for the final UserOperation and reports
+that request's ID with the UserOperation hash. Direct wallet sends still
+check the route's ERC20 allowances.
+
 `Transaction` and its `steps` carry only the fields their types name; the raw
 snake_case keys that used to ride along are gone. `submitReceipt` resolves to
 `{ ok, transactionId, sourceTxHash }` and `submitStepReceipt` to

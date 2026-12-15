@@ -3,9 +3,9 @@ import { assertRouteDeliversValue } from "./routeValue";
 import type {
   BuildRouteResult,
   RouteApproval,
-  RouteSponsorship,
+  ChainDef,
+  EvmWalletInterface,
 } from "../types";
-import type { ChainDef, EvmWalletInterface } from "../types";
 import { walletManager } from "../wallets/";
 import {
   buildRoute,
@@ -27,7 +27,7 @@ import {
 } from "./evmReplacement";
 import type { VaultRedeemAction } from "./vaults";
 import { SOLANA_MAINNET_CHAIN_KEY } from "../utils/chains";
-import { keccak256, encodeFunctionData, parseAbi } from "viem";
+import { encodeFunctionData, parseAbi } from "viem";
 
 /** Thrown by sendRouteTransaction, before the wallet is asked, when the
  *  connected wallet can't sign on the route's source chain. */
@@ -475,17 +475,6 @@ export async function sendRouteTransactionReporting(
     const value = txReq.value ? BigInt(txReq.value) : 0n;
     const target = Number(txReq.chainId ?? fallbackChainId);
 
-    // Validate sponsorship calldata hash. The backend signs
-    // keccak256(route.execution.transaction.data) — if wrapping occurs the
-    // paymaster contract will revert on-chain, so we never skip this check.
-    let validatedSponsorship: RouteSponsorship | undefined;
-    if (b.sponsorship) {
-      if (keccak256(data) === b.sponsorship.callDataHash) {
-        validatedSponsorship = b.sponsorship;
-      }
-      // Mismatch: validatedSponsorship stays undefined; tx proceeds without paymaster.
-    }
-
     // An EVM route with no usable chain id cannot be placed on a chain, and
     // sending it would sign against whatever the wallet happens to be on —
     // the failure this guard exists to prevent. Refuse instead of skipping.
@@ -497,14 +486,13 @@ export async function sendRouteTransactionReporting(
       );
     }
 
-    // A sponsored (Account Kit) route grants its allowance internally via
-    // Permit2 — skip the separate approve step entirely in that case.
-    // Likewise when the caller already ran the approval flow itself.
-    if (!validatedSponsorship && !options?.approvalsEnsured) {
+    // A route hint only lets a smart account request sponsorship. Direct
+    // sends still need every planned allowance, including on fallback.
+    if (!options?.approvalsEnsured) {
       await ensureApprovals(
         w,
         b.route?.execution?.approvals,
-        Number.isFinite(target) ? target : undefined,
+        target,
         b.intentId,
         BigInt(b.route?.estimate?.fromAmount ?? "0")
       );
@@ -517,51 +505,19 @@ export async function sendRouteTransactionReporting(
     // minutes, so the expiry is checked again right before the send.
     assertRouteNotExpired(b);
 
-    if (w.type === "eip1193") {
-      const from = (await w.getAddress()) as `0x${string}`;
-
-      const hexValue = value ? `0x${value.toString(16)}` : "0x0";
-      const params: Record<string, unknown> = {
-        from,
-        to,
-        data,
-        value: hexValue,
-      };
-      if (Number.isFinite(target)) {
-        params.chainId = `0x${target.toString(16)}`;
-      }
-      const hash = accepted(
-        (await w.request({
-          method: "eth_sendTransaction",
-          params: [params],
-        })) as string
+    const hash = accepted(
+      await sendEvmTx(w, { to, data, value, chainId: target })
+    );
+    if (w.type === "eip1193" && onAccepted) {
+      void watchForReplacement(
+        w,
+        { hash, chainId: target },
+        (replacement) =>
+          void deliverReceipt({ intentId: b.intentId, txHash: replacement }),
+        replacementWatch
       );
-      if (onAccepted) {
-        void watchForReplacement(
-          w,
-          { hash, chainId: target },
-          (replacement) =>
-            void deliverReceipt({ intentId: b.intentId, txHash: replacement }),
-          replacementWatch
-        );
-      }
-      return hash;
     }
-
-    // wagmi path — Account Kit wallets pick up paymasterAndData on sendTransaction
-    const response = await w.sendTransaction({
-      to,
-      data,
-      value,
-      chainId: Number.isFinite(target) ? target : undefined,
-      ...(validatedSponsorship
-        ? {
-            paymasterAndData:
-              validatedSponsorship.paymasterAndData as `0x${string}`,
-          }
-        : {}),
-    });
-    return accepted(response.hash as string);
+    return hash;
   }
 
   if (kind === "solana") {

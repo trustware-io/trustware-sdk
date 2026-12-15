@@ -15,7 +15,7 @@ export interface AmountFeeSummaryProps {
   amount: string;
   estimatedReceive?: string | null;
   gasReservationWei: bigint;
-  isGasSponsored?: boolean;
+  canRequestSponsorship?: boolean;
   isLoadingRoute: boolean;
   parsedAmount: number;
   relayFeeUsd?: number;
@@ -44,7 +44,7 @@ export function AmountFeeSummary({
   amount,
   estimatedReceive,
   gasReservationWei,
-  isGasSponsored,
+  canRequestSponsorship,
   isLoadingRoute,
   parsedAmount,
   relayFeeUsd,
@@ -103,7 +103,7 @@ export function AmountFeeSummary({
         <>
           <div style={feeSummaryRowStyle}>
             <span style={{ color: colors.mutedForeground }}>Network fee</span>
-            {isGasSponsored ? (
+            {canRequestSponsorship ? (
               <span
                 style={{
                   display: "inline-flex",
@@ -117,7 +117,7 @@ export function AmountFeeSummary({
                   padding: "0.1rem 0.5rem",
                 }}
               >
-                ✦ Gas sponsored
+                ✦ Sponsorship possible
               </span>
             ) : (
               <span style={feeSummaryValueStyle}>
