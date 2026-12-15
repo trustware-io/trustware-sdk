@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { keccak256 } from "viem";
 import { sendRouteTransaction } from "src/core/tx";
 import { walletManager } from "src/wallets/";
 import { TrustwareConfigStore } from "src/config/store";
@@ -14,6 +15,11 @@ const TOKEN = "0x2222222222222222222222222222222222222222";
 const SPENDER = "0x09aea4b2242abc8bb4bb78d537a67a245a7bec64";
 const ROUTER = "0x3333333333333333333333333333333333333333";
 const MAIN_TX_DATA = "0xdeadbeef";
+const HINT = {
+  paymaster: "0x00000000000000000000000000000000000000bb",
+  entryPoint: "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+  chainId: "8453",
+};
 
 /** `chainId` is the chain the wallet was on when it was asked to send. */
 type SentTx = { to: string; data: string; chainId: number };
@@ -103,7 +109,7 @@ describe("sendRouteTransaction approvals ownership (BVT-330)", () => {
   beforeEach(() => {
     TrustwareConfigStore.init({
       apiKey: "test-key",
-      routes: { toChain: 8453, toToken: "USDC" },
+      routes: { toChain: "8453", toToken: "USDC" },
     });
     sent = [];
     calls = { allowanceChecks: 0 };
@@ -148,6 +154,50 @@ describe("sendRouteTransaction approvals ownership (BVT-330)", () => {
     assert.equal(sent[0].to, TOKEN, "first tx is the ERC20 approve");
     assert.equal(sent[1].to, ROUTER);
     assert.equal(sent[1].data, MAIN_TX_DATA);
+  });
+
+  it("checks allowances on a direct EIP-1193 send with a route hint", async () => {
+    await sendRouteTransaction({ ...makeBuild(), sponsorship: HINT });
+
+    assert.equal(calls.allowanceChecks, 1);
+    assert.deepEqual(
+      sent.map((tx) => tx.to),
+      [TOKEN, ROUTER]
+    );
+  });
+
+  it("ignores even a legacy matching calldata hash and paymaster blob on wagmi", async () => {
+    const sponsorship = {
+      ...HINT,
+      callDataHash: keccak256(MAIN_TX_DATA),
+      paymasterAndData: "0x1234",
+    };
+    const transactions: { to: string }[] = [];
+    walletManager.attachWallet({
+      ecosystem: "evm",
+      type: "wagmi",
+      getAddress: async () => OWNER,
+      getChainId: async () => 8453,
+      switchChain: async () => {},
+      sendTransaction: async (tx) => {
+        transactions.push(tx);
+        return { hash: "0x1234" };
+      },
+    });
+
+    await sendRouteTransaction({ ...makeBuild(), sponsorship });
+
+    assert.equal(calls.allowanceChecks, 1);
+    assert.deepEqual(
+      transactions.map((tx) => tx.to),
+      [TOKEN, ROUTER]
+    );
+    assert.deepEqual(transactions[1], {
+      to: ROUTER,
+      data: MAIN_TX_DATA,
+      value: 0n,
+      chainId: 8453,
+    });
   });
 
   // ensureApprovals puts the wallet on each approval's own chain. Checking

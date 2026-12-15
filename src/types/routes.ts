@@ -271,6 +271,7 @@ export type IntentExecutionStep = {
 //   };
 // };
 
+/** Approval in the signed v2 response from POST /paymaster/sponsor-calldata. */
 export type SponsorshipApproval = {
   clientId: string;
   programId: string;
@@ -288,18 +289,15 @@ export type SponsorshipApproval = {
   postOpGasLimit?: string;
 };
 
+/**
+ * Preliminary paymaster eligibility on a built route. Only POST
+ * /paymaster/sponsor-calldata can approve the final UserOperation, once
+ * its sender, wrapped calldata and maximum cost are known.
+ */
 export type RouteSponsorship = {
-  requestId: string;
   paymaster: string;
   entryPoint: string;
   chainId: string;
-  callDataHash: string;
-  maxCost: string;
-  paymasterAndData: string;
-  signature: string;
-  signer: string;
-  typedDataHash: string;
-  approval: SponsorshipApproval;
 };
 
 /**

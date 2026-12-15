@@ -1110,8 +1110,11 @@ export function SwapMode({
     return null;
   }, [route.data, fromToken?.symbol, toToken?.symbol]);
 
-  // Whether the paymaster/sponsorship covers gas for this route
-  const isGasSponsored = !!route.data?.sponsorship;
+  const canRequestSponsorship = !!execution.sponsorshipFor(
+    route.data,
+    fromToken?.address,
+    walletAddress
+  );
 
   // Gas fees only (network cost) — extracted from fees array by type keyword
   const networkCostUsd = useMemo((): number | null => {
@@ -1372,7 +1375,7 @@ export function SwapMode({
       routeResult: route.data,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, route.data, walletAddress, fromToken]);
+  }, [stage, route.data, walletAddress, fromToken, canRequestSponsorship]);
 
   // Close settings on outside click
   useEffect(() => {
@@ -2541,8 +2544,8 @@ export function SwapMode({
                 label="Network cost"
                 tooltip="Estimated gas fee paid to the blockchain network"
                 value={
-                  isGasSponsored ? (
-                    <SponsoredBadge />
+                  canRequestSponsorship ? (
+                    <SponsorshipBadge />
                   ) : networkCostUsd !== null ? (
                     <span
                       style={{
@@ -2611,7 +2614,7 @@ export function SwapMode({
             allowanceStatus={execution.allowanceStatus}
             txStatus={execution.txStatus}
             isSubmitting={execution.isSubmitting}
-            isGasSponsored={isGasSponsored}
+            canRequestSponsorship={canRequestSponsorship}
             hasQuote={!!route.data}
             isQuoteRefreshing={route.loading}
             quoteError={route.error}
@@ -3826,14 +3829,16 @@ export function SwapMode({
                   flexShrink: 0,
                 }}
               >
-                {!isGasSponsored && <GasIcon />}
+                {!canRequestSponsorship && <GasIcon />}
                 <span
                   style={
-                    isGasSponsored ? { color: colors.green[500] } : undefined
+                    canRequestSponsorship
+                      ? { color: colors.green[500] }
+                      : undefined
                   }
                 >
-                  {isGasSponsored
-                    ? "✦ Sponsored"
+                  {canRequestSponsorship
+                    ? "✦ Sponsorship possible"
                     : networkCostUsd !== null
                       ? fmtLocal(networkCostUsd)
                       : "—"}
@@ -3920,8 +3925,8 @@ export function SwapMode({
                 <RateRow
                   label="Network cost"
                   value={
-                    isGasSponsored ? (
-                      <SponsoredBadge />
+                    canRequestSponsorship ? (
+                      <SponsorshipBadge />
                     ) : networkCostUsd !== null ? (
                       <span
                         style={{
@@ -3985,7 +3990,7 @@ type SwapActionAreaProps = {
   allowanceStatus: import("./hooks/useSwapExecution").AllowanceStatus;
   txStatus: SwapTxStatus;
   isSubmitting: boolean;
-  isGasSponsored: boolean;
+  canRequestSponsorship: boolean;
   /** False while the TTL refresh has the quote in flight, or after it failed. */
   hasQuote: boolean;
   isQuoteRefreshing: boolean;
@@ -3999,16 +4004,14 @@ function SwapActionArea({
   allowanceStatus,
   txStatus,
   isSubmitting,
-  isGasSponsored,
+  canRequestSponsorship,
   hasQuote,
   isQuoteRefreshing,
   quoteError,
   onRetryQuote,
   onExecute,
 }: SwapActionAreaProps): React.ReactElement {
-  // SA path (sponsored) handles approval via Permit2 inside the UserOp batch —
-  // no separate approve step, so we never show "Approve TOKEN" when sponsored.
-  const needsApproval = allowanceStatus === "needed" && !isGasSponsored;
+  const needsApproval = allowanceStatus === "needed";
   const isChecking = allowanceStatus === "checking";
 
   // The quote is gone and not coming back on its own — offer a retry rather
@@ -4040,7 +4043,7 @@ function SwapActionArea({
         ── Future additions slot in here above the button ──
         e.g. Smart wallet info row, Permit2 path indicator, gas sponsorship badge
       */}
-      {isGasSponsored && !isSubmitting && (
+      {canRequestSponsorship && !isSubmitting && (
         <div
           style={{
             display: "flex",
@@ -4068,7 +4071,7 @@ function SwapActionArea({
               fontWeight: fontWeight.medium,
             }}
           >
-            Gas sponsored — no network fee
+            Gas sponsorship requires paymaster approval
           </span>
         </div>
       )}
@@ -4459,7 +4462,7 @@ function GasIcon({ size = "0.875rem" }: { size?: string }): React.ReactElement {
   );
 }
 
-function SponsoredBadge(): React.ReactElement {
+function SponsorshipBadge(): React.ReactElement {
   return (
     <span
       style={{
@@ -4477,7 +4480,7 @@ function SponsoredBadge(): React.ReactElement {
       >
         <path d="M12 2l2.09 6.26L20 10l-5.91 1.74L12 18l-2.09-6.26L4 10l5.91-1.74z" />
       </svg>
-      Sponsored
+      Sponsorship possible
     </span>
   );
 }

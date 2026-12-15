@@ -184,9 +184,29 @@ describe("route requests on /api/v2", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, "https://api.trustware.io/api/v2/routes/route");
     assert.equal(route.intentId, "intent-1");
+    assert.equal(route.sponsorship, undefined);
     assert.equal(route.txReq.to, ROUTER);
     assert.equal(route.expiresAt.toISOString(), "2099-01-01T00:00:00.000Z");
     assert.equal(route.finalExchangeRate.fromAmountUSD, "1.01");
+  });
+
+  it("exposes the preliminary sponsorship hint without requesting a signature", async () => {
+    const sponsorship = {
+      paymaster: "0x00000000000000000000000000000000000000bb",
+      entryPoint: "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+      chainId: "8453",
+    };
+    const calls = serve({
+      intentId: "intent-eligible",
+      expiresAt: "2099-01-01T00:00:00Z",
+      route: { execution: { transaction: { to: ROUTER, data: "0xdeadbeef" } } },
+      sponsorship,
+    });
+
+    const route = await buildRoute(REQUEST);
+
+    assert.deepEqual(route.sponsorship, sponsorship);
+    assert.equal(calls.length, 1);
   });
 
   it("buildDepositAddress posts to /api/v2/routes/deposit-address and parses the address", async () => {

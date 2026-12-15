@@ -32,6 +32,7 @@ import type {
   BuiltRoute,
   MaterialRouteChange,
 } from "../../../../core/signTimeRoute";
+import { sponsorshipAttempt } from "../../../helpers/sponsorship";
 import { ROUTE_CHANGED_TITLE } from "../../../lib/routeChange";
 
 type UseTransactionActionModelArgs = {
@@ -110,12 +111,38 @@ export function useTransactionActionModel({
     return !address || isNativeTokenAddress(address, chainType);
   }, [chainType, selectedToken?.address]);
 
-  // What the route's plan says must be approved before its transaction is
-  // sent. A sponsored route approves inside its own UserOperation batch
-  // (Permit2), so it needs nothing from the EOA here.
+  const [smartAccountFailed, setSmartAccountFailed] = useState(false);
+
+  // Reset fallback flag whenever a new route is built so a fresh route gets
+  // another attempt at the sponsored path.
+  useEffect(() => {
+    setSmartAccountFailed(false);
+  }, [routeResult?.intentId]);
+
+  const getSponsorshipAttempt = useCallback(
+    () =>
+      sponsorshipAttempt({
+        route: routeResult,
+        wallet: Trustware.getWallet(),
+        walletAddress,
+        fromTokenAddress: selectedToken?.address,
+        fallbackChainId: backendChainId,
+        disabled: smartAccountFailed,
+      }),
+    [
+      backendChainId,
+      routeResult,
+      selectedToken?.address,
+      smartAccountFailed,
+      walletAddress,
+    ]
+  );
+  const canRequestSponsorship = !!getSponsorshipAttempt();
+
+  // Only defer the router approvals when attempting the UserOperation.
   const requiredApprovals = useMemo(
     () =>
-      isEvm && !isNativeSelected && !routeResult?.sponsorship
+      isEvm && !isNativeSelected && !canRequestSponsorship
         ? plannedErc20Approvals(routeResult?.route?.execution?.approvals, {
             fromTokenAddress: selectedToken?.address,
             chainId: backendChainId ?? "",
@@ -128,7 +155,7 @@ export function useTransactionActionModel({
       isEvm,
       isNativeSelected,
       routeResult?.route?.execution?.approvals,
-      routeResult?.sponsorship,
+      canRequestSponsorship,
       selectedToken?.address,
     ]
   );
@@ -376,33 +403,14 @@ export function useTransactionActionModel({
     }
   }, [estimateGasReservationWei, routeResult]);
 
-  const [smartAccountFailed, setSmartAccountFailed] = useState(false);
-
-  // Reset fallback flag whenever a new route is built so a fresh route gets
-  // another attempt at the sponsored path.
-  useEffect(() => {
-    setSmartAccountFailed(false);
-  }, [routeResult?.intentId]);
-
   const handleConfirm = useCallback(async () => {
     if (!builtRoute || !routeResult) {
       return;
     }
 
-    // Silent smart-account sponsored path. Conditions: sponsorship present,
-    // wallet is EIP-1193 EVM, ERC-20 token, numeric chain ID available, and
-    // the path hasn't already failed once in this session.
-    const wallet = Trustware.getWallet();
-    const numericChainId = Number(backendChainId);
-    if (
-      routeResult.sponsorship &&
-      !smartAccountFailed &&
-      wallet?.ecosystem === "evm" &&
-      wallet.type === "eip1193" &&
-      !isNativeSelected &&
-      walletAddress &&
-      Number.isFinite(numericChainId)
-    ) {
+    const attempt = getSponsorshipAttempt();
+    if (attempt) {
+      const { wallet, chainId: numericChainId } = attempt;
       let wasRejected = false;
       const sendOverride = async (r: BuildRouteResult) => {
         const mod = await import("../../../../smart-account");
@@ -479,13 +487,11 @@ export function useTransactionActionModel({
     onRouteRebuilt,
     onRouteExpired,
     amountWei,
-    backendChainId,
-    isNativeSelected,
+    getSponsorshipAttempt,
     routeResult,
     selectedChain?.axelarChainName,
     selectedChain?.networkName,
     selectedToken?.address,
-    smartAccountFailed,
     submitTransaction,
     walletAddress,
   ]);
@@ -552,6 +558,7 @@ export function useTransactionActionModel({
 
   return {
     canSwipe,
+    canRequestSponsorship,
     gasReservationWei,
     handleSwipeConfirm,
     isApproving,
