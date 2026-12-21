@@ -114,7 +114,13 @@ export async function sendDeposit(
   while (await confirm(reviewed)) {
     const sent = await Trustware.sendReviewedRoute(reviewed);
     if (sent.kind === "sent") {
-      return Trustware.pollStatus(sent.receipt.intentId);
+      const { receipt } = sent;
+      try {
+        const status = await Trustware.pollStatus(receipt.intentId);
+        return { receipt, status };
+      } catch (error) {
+        return { receipt, error };
+      }
     }
     reviewed = sent.rebuilt;
   }
@@ -124,7 +130,9 @@ export async function sendDeposit(
 
 In `confirm`, show `route.result.route?.estimate` and wait for the user’s decision. The SDK passes the reviewed EVM route to the wallet for signing. For Solana, it rebuilds the route first. If the rebuilt route spends more or exceeds the accepted slippage, the loop asks the user to review it again.
 
-`sendReviewedRoute` starts receipt delivery automatically. You don't need to call `submitReceipt` separately.
+`pollStatus` stops after its default 5-minute timeout and may return a nonterminal `status` (such as `submitted` or `bridging`); resume tracking with `receipt.intentId` until `status` is `success`, `failed`, or `expired`.
+
+`sendReviewedRoute` starts receipt delivery automatically, so do not call `submitReceipt` while automatic delivery is still running. Keep `receipt` (including `intentId` and `txHash`) so you can resume polling after a status error or recover with `submitReceipt` if automatic delivery gives up after transient failures and tracking stays pending.
 
 </details>
 
