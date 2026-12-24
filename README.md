@@ -105,9 +105,15 @@ import {
   type BuiltRoute,
 } from "@trustware/sdk/core";
 
+type Receipt = Extract<
+  Awaited<ReturnType<typeof Trustware.sendReviewedRoute>>,
+  { kind: "sent" }
+>["receipt"];
+
 export async function sendDeposit(
   request: BuildRouteBody,
-  confirm: (route: BuiltRoute) => Promise<boolean>
+  confirm: (route: BuiltRoute) => Promise<boolean>,
+  saveReceipt: (receipt: Receipt) => Promise<void>
 ) {
   let reviewed = await Trustware.buildRouteForReview(request);
 
@@ -116,7 +122,12 @@ export async function sendDeposit(
     if (sent.kind === "sent") {
       const { receipt } = sent;
       try {
-        const status = await Trustware.pollStatus(receipt.intentId);
+        await saveReceipt(receipt);
+      } catch (saveError) {
+        return { receipt, saveError };
+      }
+      try {
+        const { status } = await Trustware.pollStatus(receipt.intentId);
         return { receipt, status };
       } catch (error) {
         return { receipt, error };
@@ -130,9 +141,13 @@ export async function sendDeposit(
 
 In `confirm`, show `route.result.route?.estimate` and wait for the user’s decision. The SDK passes the reviewed EVM route to the wallet for signing. For Solana, it rebuilds the route first. If the rebuilt route spends more or exceeds the accepted slippage, the loop asks the user to review it again.
 
-`pollStatus` stops after its default 5-minute timeout and may return a nonterminal `status` (such as `submitted` or `bridging`); resume tracking with `receipt.intentId` until `status` is `success`, `failed`, or `expired`.
+Implement `saveReceipt` to store the full receipt before polling so you can resume tracking after a reload. If saving fails, use the returned `receipt` to retry the save. Do not send the deposit again.
 
-`sendReviewedRoute` starts receipt delivery automatically, so do not call `submitReceipt` while automatic delivery is still running. Keep `receipt` (including `intentId` and `txHash`) so you can resume polling after a status error or recover with `submitReceipt` if automatic delivery gives up after transient failures and tracking stays pending.
+`pollStatus` checks its five-minute default timeout after each status request returns, so a slow request can extend the wait. If the returned `status` is not `success`, `failed`, or `expired`, resume tracking with `Trustware.pollStatus(receipt.intentId)`.
+
+If a status request fails, retry with backoff only for transient errors, such as network interruptions. For a `404`, verify the intent ID before trying again. A tracking error alone does not mean the deposit failed.
+
+`sendReviewedRoute` starts receipt delivery automatically. Use the saved `intentId` and `txHash` to call `submitReceipt` only if automatic delivery has stopped after transient failures and tracking is still pending.
 
 </details>
 
