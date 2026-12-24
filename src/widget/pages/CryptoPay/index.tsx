@@ -141,6 +141,7 @@ export function CryptoPay({ style: _style }: CryptoPayProps) {
 
   const {
     canSwipe,
+    canRequestSponsorship,
     gasReservationWei,
     handleSwipeConfirm,
     isApproving,
@@ -219,8 +220,11 @@ export function CryptoPay({ style: _style }: CryptoPayProps) {
   };
 
   const relayFeeUsd = useMemo(
-    () => computeRelayFeeUsd(routeResult, isNativeSelected),
-    [isNativeSelected, routeResult]
+    () =>
+      canRequestSponsorship
+        ? computeRelayFeeUsd(routeResult, isNativeSelected)
+        : 0,
+    [canRequestSponsorship, isNativeSelected, routeResult]
   );
 
   const adjustedSliderMax = computeAdjustedSliderMax(
@@ -345,9 +349,7 @@ export function CryptoPay({ style: _style }: CryptoPayProps) {
                     handleTokenChange={handleTokenChange}
                     hasUsdPrice={hasUsdPrice}
                     isFixedAmount={isFixedAmount}
-                    isGasSponsored={
-                      !!routeResult?.sponsorship && !isNativeSelected
-                    }
+                    canRequestSponsorship={canRequestSponsorship}
                     isLoadingRoute={isLoadingRoute}
                     normalizedTokenBalance={normalizedTokenBalance}
                     orderedTokens={orderedTokens}
@@ -356,10 +358,7 @@ export function CryptoPay({ style: _style }: CryptoPayProps) {
                     selectedChain={selectedChain}
                     selectedToken={readySelectedToken}
                     setAmountInputMode={setAmountInputMode}
-                    showFeeSummary={
-                      SHOW_FEE_SUMMARY ||
-                      (!!routeResult?.sponsorship && !isNativeSelected)
-                    }
+                    showFeeSummary={SHOW_FEE_SUMMARY || canRequestSponsorship}
                     tokenPriceUSD={tokenPriceUSD}
                     walletAddress={walletAddress}
                     yourWalletTokensLength={yourWalletTokens.length}

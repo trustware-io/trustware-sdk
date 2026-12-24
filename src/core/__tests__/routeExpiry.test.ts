@@ -723,7 +723,11 @@ describe("an expired route is never sent", () => {
       sendRouteAsUserOperation({
         route: {
           ...routeExpiringAt(expiresAt),
-          sponsorship: { paymaster: ROUTER } as BuildRouteResult["sponsorship"],
+          sponsorship: {
+            paymaster: ROUTER,
+            entryPoint: "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+            chainId: "8453",
+          },
         },
         fromToken: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
         fromAmountWei: 1n,
