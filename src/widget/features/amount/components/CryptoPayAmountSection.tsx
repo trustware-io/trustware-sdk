@@ -37,7 +37,7 @@ export interface CryptoPayAmountSectionProps {
   ) => Promise<void> | void;
   hasUsdPrice: boolean;
   isFixedAmount: boolean;
-  isGasSponsored?: boolean;
+  canRequestSponsorship?: boolean;
   isLoadingRoute: boolean;
   /** Null when the balance couldn't be read. */
   normalizedTokenBalance: number | null;
@@ -67,7 +67,7 @@ export function CryptoPayAmountSection({
   handleTokenChange,
   hasUsdPrice,
   isFixedAmount,
-  isGasSponsored,
+  canRequestSponsorship,
   isLoadingRoute,
   normalizedTokenBalance,
   relayFeeUsd,
@@ -181,7 +181,7 @@ export function CryptoPayAmountSection({
           amount={amount}
           estimatedReceive={estimatedReceive}
           gasReservationWei={gasReservationWei}
-          isGasSponsored={isGasSponsored}
+          canRequestSponsorship={canRequestSponsorship}
           isLoadingRoute={isLoadingRoute}
           parsedAmount={parsedAmount}
           relayFeeUsd={relayFeeUsd}

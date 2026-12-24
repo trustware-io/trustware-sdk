@@ -26,7 +26,8 @@ import { getEVMAllowance } from "src/core/sdkRpc";
 import { parseSolanaSendFailure } from "src/wallets/solanaBroadcast";
 import { needsErc20Approval } from "src/widget/helpers/chainHelpers";
 import { plannedErc20Approvals } from "src/widget/helpers/plannedApprovals";
-import { isNativeTokenAddress, normalizeChainType } from "src/utils/chains";
+import { sponsorshipAttempt } from "src/widget/helpers/sponsorship";
+import { normalizeChainType } from "src/utils/chains";
 import type { BuildRouteResult, ChainDef, Transaction } from "src/types";
 import type { SwapTxStatus } from "../types";
 
@@ -104,7 +105,23 @@ export function useSwapExecution(fromChain: ChainDef | null) {
 
   // Wall-clock time after which the SA path is available again.
   // 0 = always available. Set to Date.now() + SA_COOLDOWN_MS on transient failure.
-  const saFailedUntilRef = useRef(0);
+  const [saFailedUntil, setSaFailedUntil] = useState(0);
+  const sponsorshipFor = useCallback(
+    (
+      route: BuildRouteResult | null | undefined,
+      fromTokenAddress: string | undefined,
+      walletAddress: string | null | undefined
+    ) =>
+      sponsorshipAttempt({
+        route,
+        wallet: Trustware.getWallet(),
+        walletAddress,
+        fromTokenAddress,
+        fallbackChainId: fromChain?.chainId,
+        disabled: Date.now() < saFailedUntil,
+      }),
+    [fromChain?.chainId, saFailedUntil]
+  );
 
   const trackingRef = useRef<AbortController | null>(null);
 
@@ -160,8 +177,8 @@ export function useSwapExecution(fromChain: ChainDef | null) {
     }) => {
       const { fromTokenAddress, walletAddress, routeResult } = params;
 
-      // SA path handles approval internally via Permit2 — no separate approve step
-      if (routeResult.sponsorship) {
+      // Only a smart-account attempt batches the router approvals.
+      if (sponsorshipFor(routeResult, fromTokenAddress, walletAddress)) {
         setState((p) => ({ ...p, allowanceStatus: "sufficient" }));
         return;
       }
@@ -221,7 +238,7 @@ export function useSwapExecution(fromChain: ChainDef | null) {
         setState((p) => ({ ...p, allowanceStatus: "needed" }));
       }
     },
-    [fromChain]
+    [fromChain, sponsorshipFor]
   );
 
   const execute = useCallback(
@@ -295,54 +312,41 @@ export function useSwapExecution(fromChain: ChainDef | null) {
         onRouteExpired();
       };
 
-      const wallet = Trustware.getWallet();
       const txReq = routeResult.txReq;
-      const numericChainId =
-        Number(txReq.chainId ?? fromChain?.chainId) || undefined;
       const chainIdStr = String(txReq.chainId ?? fromChain?.chainId ?? "");
       const chainType = normalizeChainType(fromChain);
-      const isNative =
-        !fromTokenAddress || isNativeTokenAddress(fromTokenAddress, chainType);
       const fromAmountWei = BigInt(
         routeResult.route?.estimate?.fromAmount ?? "0"
       );
 
-      // ── Smart Account path (UserOp + Permit2, gas sponsored) ─────────────────
-      // Mirrors deposit mode's handleConfirm exactly: same conditions, same import,
-      // same viemChain minimal shape, same fallback-on-non-rejection pattern.
-      const canUseSA =
-        !!routeResult.sponsorship &&
-        Date.now() >= saFailedUntilRef.current &&
-        wallet?.ecosystem === "evm" &&
-        wallet.type === "eip1193" &&
-        !isNative &&
-        !!walletAddress &&
-        Number.isFinite(numericChainId);
-
-      if (canUseSA) {
+      const attempt = sponsorshipFor(
+        routeResult,
+        fromTokenAddress,
+        walletAddress
+      );
+      if (attempt) {
+        const { wallet, chainId: numericChainId } = attempt;
         // Switch to the required chain before SA attempt — SA path does a strict
         // chain check and won't switch itself; skipping this causes WRONG_CHAIN →
         // 30s SA cooldown → EOA fallback even when the paymaster is available.
-        if (numericChainId && wallet) {
-          try {
-            const currentChainId = await wallet.getChainId();
-            if (currentChainId !== numericChainId) {
-              await wallet.switchChain(numericChainId);
-            }
-          } catch (switchErr) {
-            if (isUserRejection(switchErr)) {
-              const msg = mapTxError(switchErr);
-              setState((p) => ({
-                ...p,
-                isSubmitting: false,
-                txStatus: "error",
-                errorMessage: msg,
-              }));
-              onError(msg);
-              return;
-            }
-            // Non-rejection switch failure — SA path will validate and fall through naturally
+        try {
+          const currentChainId = await wallet.getChainId();
+          if (currentChainId !== numericChainId) {
+            await wallet.switchChain(numericChainId);
           }
+        } catch (switchErr) {
+          if (isUserRejection(switchErr)) {
+            const msg = mapTxError(switchErr);
+            setState((p) => ({
+              ...p,
+              isSubmitting: false,
+              txStatus: "error",
+              errorMessage: msg,
+            }));
+            onError(msg);
+            return;
+          }
+          // Non-rejection switch failure — SA path will validate and fall through naturally
         }
         try {
           const mod = await import("src/smart-account");
@@ -352,11 +356,11 @@ export function useSwapExecution(fromChain: ChainDef | null) {
             fromAmountWei,
             fromDecimals: fromTokenDecimals,
             eoaAddress: walletAddress as `0x${string}`,
-            chainId: numericChainId!,
+            chainId: numericChainId,
             // Minimal viem Chain — RPC calls go through the backend bundler proxy,
             // so http can be empty. Account Kit only needs id + name.
             viemChain: {
-              id: numericChainId!,
+              id: numericChainId,
               name:
                 (
                   fromChain as {
@@ -380,7 +384,7 @@ export function useSwapExecution(fromChain: ChainDef | null) {
                 },
               },
             },
-            eip1193Request: (args) => wallet!.request(args),
+            eip1193Request: (args) => wallet.request(args),
           });
 
           // The on-chain hash, for the explorer link; null until the
@@ -418,12 +422,13 @@ export function useSwapExecution(fromChain: ChainDef | null) {
             return;
           }
           // Non-rejection SA failure: cool down SA path, fall through to EOA immediately
-          saFailedUntilRef.current = Date.now() + SA_COOLDOWN_MS;
+          setSaFailedUntil(Date.now() + SA_COOLDOWN_MS);
           setState((p) => ({ ...p, txStatus: "confirming" }));
         }
       }
 
       // ── EOA path (no sponsorship, or SA fallback) ─────────────────────────────
+      const wallet = Trustware.getWallet();
       const acceptance = { tracking: false };
       try {
         // Every allowance this route needs, in the plan's own order. Their
@@ -574,8 +579,6 @@ export function useSwapExecution(fromChain: ChainDef | null) {
         // screen must say so at once, without waiting for confirmation
         // (a Solana send keeps rebroadcasting until it settles). The send
         // step already posted the receipt, so tracking only polls.
-        // numericChainId is undefined for every non-EVM chain; the send
-        // takes the chain id as the route and catalog give it.
         const sent = await sendSignableRoute(
           reviewed,
           routeResult,
@@ -640,16 +643,16 @@ export function useSwapExecution(fromChain: ChainDef | null) {
         onError(msg);
       }
     },
-    [fromChain, startTracking, stopTracking]
+    [fromChain, sponsorshipFor, startTracking, stopTracking]
   );
 
   const resetSmartAccountFailure = useCallback(() => {
-    saFailedUntilRef.current = 0;
+    setSaFailedUntil(0);
   }, []);
 
   const reset = useCallback(() => {
     stopTracking();
-    saFailedUntilRef.current = 0;
+    setSaFailedUntil(0);
     setState({
       txStatus: "idle",
       txHash: null,
@@ -662,7 +665,14 @@ export function useSwapExecution(fromChain: ChainDef | null) {
     });
   }, [stopTracking]);
 
-  return { ...state, execute, reset, checkAllowance, resetSmartAccountFailure };
+  return {
+    ...state,
+    execute,
+    reset,
+    checkAllowance,
+    resetSmartAccountFailure,
+    sponsorshipFor,
+  };
 }
 
 export function mapTxError(err: unknown): string {

@@ -55,8 +55,11 @@ const ROUTE: BuildRouteResult = {
   actions: [],
   finalExchangeRate: {},
   route: undefined,
-  // The send reads only the paymaster's address from the sponsorship.
-  sponsorship: { paymaster: PAYMASTER } as BuildRouteResult["sponsorship"],
+  sponsorship: {
+    paymaster: PAYMASTER,
+    entryPoint: "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+    chainId: String(CHAIN_ID),
+  },
   expiresAt: new Date("2099-01-01T00:00:00Z"),
   serverClockOffsetMs: 0,
 };
@@ -68,13 +71,17 @@ type SentFees = { maxFeePerGas: string; maxPriorityFeePerGas: string };
 const realFetch = globalThis.fetch;
 const realDebug = console.debug;
 
-describe("sendRouteAsUserOperation fees", () => {
+describe("sendRouteAsUserOperation fees and sponsorship", () => {
   /** Every bundler method the SDK called, in order. */
   let bundlerCalls: string[];
   /** The fees of each eth_sendUserOperation, in order. */
   let sentFees: SentFees[];
   let paymasterStatuses: number[];
   let paymasterCalls: number;
+  let requestId: string | undefined;
+  let sponsorshipRequest: Record<string, string>;
+  let submittedOp: Record<string, string>;
+  let receiptBody: unknown;
   let gasPrice: () => RpcReply;
   let sendUserOperation: (attempt: number) => RpcReply;
 
@@ -118,10 +125,10 @@ describe("sendRouteAsUserOperation fees", () => {
         assert.deepEqual(params, []);
         return gasPrice();
       case "eth_sendUserOperation": {
-        const userOp = params[0] as SentFees;
+        submittedOp = params[0] as Record<string, string>;
         sentFees.push({
-          maxFeePerGas: userOp.maxFeePerGas,
-          maxPriorityFeePerGas: userOp.maxPriorityFeePerGas,
+          maxFeePerGas: submittedOp.maxFeePerGas,
+          maxPriorityFeePerGas: submittedOp.maxPriorityFeePerGas,
         });
         return sendUserOperation(sentFees.length);
       }
@@ -172,6 +179,10 @@ describe("sendRouteAsUserOperation fees", () => {
     sentFees = [];
     paymasterStatuses = [];
     paymasterCalls = 0;
+    requestId = SPONSORSHIP_REQUEST;
+    sponsorshipRequest = {};
+    submittedOp = {};
+    receiptBody = undefined;
     gasPrice = () => ({ result: ALCHEMY_GAS_PRICE });
     sendUserOperation = () => ({ result: USER_OP_HASH });
     console.debug = () => {};
@@ -192,7 +203,9 @@ describe("sendRouteAsUserOperation fees", () => {
         });
       }
       if (url === PAYMASTER_URL) {
+        assert.equal(init.method, "POST");
         paymasterCalls += 1;
+        sponsorshipRequest = JSON.parse(String(init.body));
         const status = paymasterStatuses.shift() ?? 200;
         if (status !== 200) {
           return new Response(JSON.stringify({ error: "sign timeout" }), {
@@ -201,12 +214,13 @@ describe("sendRouteAsUserOperation fees", () => {
         }
         return json({
           data: {
-            requestId: SPONSORSHIP_REQUEST,
+            requestId,
             paymasterAndData: `0x${PAYMASTER.slice(2)}${"0".repeat(27)}186a0${"0".repeat(28)}c350${"ab".repeat(544)}`,
           },
         });
       }
       if (url === RECEIPT_URL) {
+        receiptBody = JSON.parse(String(init.body));
         return json({
           data: { ok: true, transactionId: "tx-1", sourceTxHash: BUNDLE_TX },
         });
@@ -222,6 +236,48 @@ describe("sendRouteAsUserOperation fees", () => {
 
   const gasPriceCalls = () =>
     bundlerCalls.filter((m) => m === "rundler_getUserOperationGasPrice").length;
+
+  it("requests sponsorship for the wrapped UserOp and commits the signing request ID", async () => {
+    const result = await send();
+
+    assert.equal(paymasterCalls, 1);
+    assert.equal(sponsorshipRequest.chainId, String(CHAIN_ID));
+    assert.equal(sponsorshipRequest.sender, submittedOp.sender);
+    assert.notEqual(
+      submittedOp.sender.toLowerCase(),
+      OWNER.address.toLowerCase()
+    );
+    assert.equal(sponsorshipRequest.userOpCallData, submittedOp.callData);
+    assert.notEqual(submittedOp.callData, ROUTE.txReq.data);
+    assert.ok(submittedOp.callData.includes(ROUTE.txReq.data.slice(2)));
+    assert.ok(BigInt(sponsorshipRequest.maxCostWei) > 0n);
+    assert.equal(submittedOp.paymaster, PAYMASTER);
+    assert.equal(submittedOp.paymasterData, `0x${"ab".repeat(544)}`);
+    assert.deepEqual(await result.receiptDelivery, { kind: "recorded" });
+    assert.deepEqual(receiptBody, {
+      userOpHash: USER_OP_HASH,
+      sponsorshipRequestId: SPONSORSHIP_REQUEST,
+      eoaAddress: OWNER.address.toLowerCase(),
+    });
+  });
+
+  it("sends no UserOp when the paymaster declines an eligible route", async () => {
+    paymasterStatuses = [404];
+
+    await assert.rejects(send(), { code: "NO_PAYMASTER" });
+    assert.equal(paymasterCalls, 1);
+    assert.deepEqual(sentFees, []);
+    assert.equal(receiptBody, undefined);
+  });
+
+  it("refuses a signature without the request ID required for the receipt", async () => {
+    requestId = undefined;
+
+    await assert.rejects(send(), { code: "PAYMASTER_RESPONSE_INVALID" });
+    assert.equal(paymasterCalls, 1);
+    assert.deepEqual(sentFees, []);
+    assert.equal(receiptBody, undefined);
+  });
 
   it("prices the first user operation at Alchemy's suggested fees, not Account Kit's estimate", async () => {
     const result = await send();
