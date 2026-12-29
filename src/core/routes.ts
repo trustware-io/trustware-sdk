@@ -144,14 +144,16 @@ export function assertValidVaultRequest(body: {
  * The slippage a route request asks for, in basis points: the figure the
  * routing API receives as `slippageBps`. An explicit `slippageBps` wins over
  * the percentage `slippage`. Undefined when the request names neither, which
- * leaves the choice to the backend.
+ * leaves the choice to the backend. So does 0, so a percentage above 0 is
+ * never rounded down to it: the least it asks for is 1 basis point.
  */
 export function requestSlippageBps(
   body: Pick<BuildRouteBody, "slippage" | "slippageBps">
 ): number | undefined {
   if (body.slippageBps !== undefined) return body.slippageBps;
   if (body.slippage === undefined) return undefined;
-  return Math.round(body.slippage * 100);
+  const bps = Math.round(body.slippage * 100);
+  return body.slippage > 0 ? Math.max(bps, 1) : bps;
 }
 
 export type TxRequest = {

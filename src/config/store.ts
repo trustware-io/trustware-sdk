@@ -30,7 +30,12 @@ class ConfigStore {
     const next = resolveConfig({
       ...this._cfg,
       ...patch,
-      routes: { ...this._cfg.routes, ...(patch.routes ?? {}) },
+      routes: {
+        ...this._cfg.routes,
+        // What the host set, not the default filled in for it.
+        defaultSlippage: this._cfg.routes.configuredSlippage,
+        ...(patch.routes ?? {}),
+      },
       theme: patch.theme ?? this._cfg.theme,
       messages: {
         ...this._cfg.messages,

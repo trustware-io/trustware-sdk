@@ -63,13 +63,12 @@ function deepMerge<T extends Record<string, any>>(
   return out;
 }
 
-function normalizeSlippage(v: unknown): number {
+/** The host's slippage in percent, capped at 5. Undefined when it set none, or
+ *  nothing usable. */
+function resolveConfiguredSlippage(v: unknown): number | undefined {
   const n = Number(v);
-  if (!Number.isFinite(n)) return DEFAULT_SLIPPAGE;
-  // clamp sane range 0.01%..5% (0.0001..0.05)
-  if (n <= 0) return DEFAULT_SLIPPAGE;
-  if (n > 5) return 5;
-  return n;
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(n, 5);
 }
 
 let hasWarnedDeprecatedSwapModeFlag = false;
@@ -156,6 +155,10 @@ export function resolveConfig(
       ? input.autoDetectProvider
       : DEFAULT_AUTO_DETECT_PROVIDER;
 
+  const configuredSlippage = resolveConfiguredSlippage(
+    input.routes?.defaultSlippage
+  );
+
   const routes = {
     toChain: input.routes?.toChain ?? "",
     toToken: input.routes?.toToken ?? "",
@@ -163,9 +166,8 @@ export function resolveConfig(
     fromAddress: input.routes?.fromAddress,
     fromChain: input.routes?.fromChain,
     toAddress: input.routes?.toAddress,
-    defaultSlippage: normalizeSlippage(
-      input.routes?.defaultSlippage ?? DEFAULT_SLIPPAGE
-    ),
+    defaultSlippage: configuredSlippage ?? DEFAULT_SLIPPAGE,
+    configuredSlippage,
     options: {
       ...input.routes?.options,
       routeRefreshMs: resolveRouteRefreshMs(
