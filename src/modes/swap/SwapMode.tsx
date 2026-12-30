@@ -60,6 +60,13 @@ import { VaultDiscovery } from "./components/VaultDiscovery";
 // import { SwapWalletSelector } from "./components/SwapWalletSelector";
 import { SUPPORTED_CURRENCIES, getCurrencyMeta, fmtCurrency } from "./currency";
 import { fmtAmount } from "./amountFormat";
+import {
+  MAX_CUSTOM_SLIPPAGE,
+  SLIPPAGE_PRESETS,
+  customSlippageText,
+  slippageFromInput,
+  startingSlippage,
+} from "./slippageInput";
 import type { SwapStage, SwapTxStatus } from "./types";
 import type { ChainDef } from "src/types";
 import type { Token, YourTokenData } from "src/widget/state/deposit/types";
@@ -253,8 +260,10 @@ export function SwapMode({
 
   const [showSettings, setShowSettings] = useState(false);
   const [maxApproval, setMaxApproval] = useState(false);
-  const [slippage, setSlippage] = useState(0.5);
-  const [slippageInput, setSlippageInput] = useState("");
+  // Null until the user picks one: until then the host's setting decides.
+  const [chosenSlippage, setChosenSlippage] = useState<number | null>(null);
+  // What is being typed in the custom box, null when nobody is typing.
+  const [slippageDraft, setSlippageDraft] = useState<string | null>(null);
   const [selectedCurrency, setSelectedCurrency] = useState("USD");
   const [showCurrencyDropdown, setShowCurrencyDropdown] = useState(false);
   const [completedAt, setCompletedAt] = useState<Date | null>(null);
@@ -308,6 +317,9 @@ export function SwapMode({
     routes: configRoutes,
   } = useTrustwareConfig();
   const routeRefreshMs = configRoutes.options.routeRefreshMs;
+  const slippage =
+    chosenSlippage ?? startingSlippage(configRoutes.configuredSlippage);
+  const slippageInput = slippageDraft ?? customSlippageText(slippage);
   // The quote on screen counts down over routeRefreshMs, or to its route's
   // expiry when that comes first. Set when the quote arrives.
   const [quoteIntervalMs, setQuoteIntervalMs] = useState(routeRefreshMs);
@@ -2933,12 +2945,12 @@ export function SwapMode({
                     Max slippage
                   </p>
                   <div style={{ display: "flex", gap: spacing[1.5] }}>
-                    {[0.1, 0.5, 1.0].map((v) => (
+                    {SLIPPAGE_PRESETS.map((v) => (
                       <button
                         key={v}
                         onClick={() => {
-                          setSlippage(v);
-                          setSlippageInput("");
+                          setChosenSlippage(v);
+                          setSlippageDraft(null);
                         }}
                         style={{
                           flex: 1,
@@ -2965,17 +2977,20 @@ export function SwapMode({
                       <input
                         type="number"
                         min="0.01"
-                        max="50"
+                        max={MAX_CUSTOM_SLIPPAGE}
                         step="0.1"
                         placeholder="Custom"
                         value={slippageInput}
                         onChange={(e) => {
                           const v = e.target.value;
-                          setSlippageInput(v);
-                          const n = parseFloat(v);
-                          if (Number.isFinite(n) && n > 0 && n <= 50)
-                            setSlippage(n);
+                          setSlippageDraft(v);
+                          const accepted = slippageFromInput(v);
+                          if (accepted !== undefined)
+                            setChosenSlippage(accepted);
                         }}
+                        // Leaves the box showing the slippage in use, not a
+                        // figure that was rounded or refused.
+                        onBlur={() => setSlippageDraft(null)}
                         style={{
                           width: "100%",
                           padding: `${spacing[1.5]} ${spacing[2]}`,

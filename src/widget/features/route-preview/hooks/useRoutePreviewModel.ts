@@ -79,13 +79,14 @@ export function useRoutePreviewModel({
       fromAmountUsd: amountUsd || undefined,
       fromAddress: walletAddress || undefined,
       refundAddress: walletAddress || undefined,
-      slippage: 1,
+      slippage: config.routes.defaultSlippage,
       refreshMs: routeRefreshMs,
     };
   }, [
     amountUsd,
     amountWei,
     chains,
+    config.routes.defaultSlippage,
     config.routes.toAddress,
     config.routes.toChain,
     config.routes.toToken,

@@ -50,7 +50,9 @@ export type RoutesConfig = {
   fromChain?: string; // Default source chain (optional)
   fromAddress?: string; // Default source address (optional)
   toAddress?: string; // Default destination address (optional; can be updated later via Trustware.setDestinationAddress)
-  defaultSlippage?: number; // Default slippage percentage (optional) defautts to 1
+  /** Slippage in percent, up to 5. Deposits use 1 when it isn't set. The swap
+   *  widget starts at it, or at 0.5, until the user picks their own. */
+  defaultSlippage?: number;
   options?: {
     routeRefreshMs?: number; // Quote refresh interval in ms, both modes (optional, default 60000)
     fixedFromAmount?: string | number;
@@ -97,6 +99,8 @@ export type ResolvedTrustwareConfig = {
     fromAddress?: string;
     toAddress?: string;
     defaultSlippage: number; // resolved
+    /** The host's `defaultSlippage`, resolved. Undefined when it set none. */
+    configuredSlippage?: number;
     options: {
       /** Resolved: the host's interval, or `DEFAULT_ROUTE_REFRESH_MS`. */
       routeRefreshMs: number;

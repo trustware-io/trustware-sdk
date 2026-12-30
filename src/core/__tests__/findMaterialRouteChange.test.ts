@@ -259,6 +259,17 @@ describe("requestSlippageBps", () => {
     assert.equal(requestSlippageBps({ slippage: 0 }), 0);
   });
 
+  it("never rounds a percentage above 0 down to the provider's default", () => {
+    for (const slippage of [Number.MIN_VALUE, 0.001, 0.0049, 0.005, 0.014]) {
+      assert.equal(requestSlippageBps({ slippage }), 1, `${slippage}%`);
+    }
+    for (let bps = 1; bps <= 10_000; bps++) {
+      assert.equal(requestSlippageBps({ slippage: bps / 100 }), bps);
+      const between = requestSlippageBps({ slippage: (bps - 0.7) / 100 });
+      assert.equal(between, Math.max(bps - 1, 1), `${bps - 0.7} bps`);
+    }
+  });
+
   it("prefers an explicit slippageBps", () => {
     assert.equal(requestSlippageBps({ slippage: 3, slippageBps: 75 }), 75);
   });

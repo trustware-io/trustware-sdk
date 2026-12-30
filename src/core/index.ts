@@ -167,35 +167,19 @@ export const Trustware = {
   },
 
   setDestinationAddress(address?: string | null) {
-    const prev = TrustwareConfigStore.get();
     TrustwareConfigStore.update({
-      routes: {
-        ...prev.routes,
-        toAddress: address ?? undefined,
-      },
+      routes: { toAddress: address ?? undefined },
     });
     return Trustware;
   },
 
   setDestinationChain(chain: string) {
-    const prev = TrustwareConfigStore.get();
-    TrustwareConfigStore.update({
-      routes: {
-        ...prev.routes,
-        toChain: chain,
-      },
-    });
+    TrustwareConfigStore.update({ routes: { toChain: chain } });
     return Trustware;
   },
 
   setDestinationToken(token: string) {
-    const prev = TrustwareConfigStore.get();
-    TrustwareConfigStore.update({
-      routes: {
-        ...prev.routes,
-        toToken: token,
-      },
-    });
+    TrustwareConfigStore.update({ routes: { toToken: token } });
     return Trustware;
   },
 
